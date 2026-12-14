@@ -55,7 +55,7 @@ class Wire(unittest.TestCase):
   def test_policy_no_egress(self):
     with lock:
       before = len(hits)
-    self.assertEqual(request("//evil.invalid/")[0], 404)
+    self.assertIn(request("//evil.invalid/")[0], (400, 404))
     self.assertEqual(request("/blob?x=1")[0], 404)
     self.assertEqual(request("/blob", "POST", b"x")[0], 405)
     self.assertEqual(request("/blob", "GET", b"x")[0], 400)

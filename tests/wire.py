@@ -18,6 +18,15 @@ class Origin(http.server.BaseHTTPRequestHandler):
   def do_GET(self):
     with lock:
       hits.append((self.path, self.headers.get("Authorization")))
+    if self.path == "/no-content":
+      self.send_response(204)
+      self.end_headers()
+      return
+    if self.path == "/empty":
+      self.send_response(200)
+      self.send_header("Content-Length", "0")
+      self.end_headers()
+      return
     if self.path == "/redirect":
       self.send_response(302)
       self.send_header("Location", "http://127.0.0.1:9/")
@@ -52,6 +61,10 @@ class Wire(unittest.TestCase):
   def test_binary_and_status(self):
     self.assertEqual(request("/blob"), (200, PAYLOAD))
     self.assertEqual(request("/missing"), (404, PAYLOAD))
+  def test_empty_responses_and_recovery(self):
+    self.assertEqual(request("/empty"), (200, b""))
+    self.assertEqual(request("/no-content"), (204, b""))
+    self.assertEqual(request("/blob"), (200, PAYLOAD))
   def test_policy_no_egress(self):
     with lock:
       before = len(hits)

@@ -1,0 +1,5 @@
+# Bounded stream completion reference
+
+Finite model: total admitted bytes 3, chunk limit 2, at most one pending operation. Exhausts reachable read/write/EOF/close/finish, overflow, failure, timeout and cancellation transitions. A committed stream must abort on failure rather than publish a second status. A success requires EOF, byte conservation, physical upstream close and downstream finish. Logical terminal publication does not prove pending I/O retirement; the latter has its own transition. Late completion cannot modify the outcome. Before-commit error denotes permission to map to one error response, not proof that the peer received one.
+
+Run `node formal/stream-completion.mjs`. Authoring execution: {"states":52,"edges":128,"success":4,"aborts":48,"errors":6,"physical":17,"overflows":3}. This is a finite reference, not a proof of arbitrary buffer sizes or actual Atto runtime semantics. Integration tests must check observable completion and actual transport retirement, including worker cancellation and failed downstream writes.

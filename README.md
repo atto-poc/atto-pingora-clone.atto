@@ -7,11 +7,18 @@ No Cloudflare implementation code is copied. **Experimental, not production-read
 
 The actual application is written in `src/main.atto`: a fixed loopback origin,
 pooled source actors, closed route list, bodyless GET, bounded binary response
-streaming, explicit await/backpressure, no automatic retry, no caller-selected
+buffering before downstream commitment, explicit await/backpressure, no automatic retry, no caller-selected
 upstream, no inbound header forwarding, and fail-closed media/status admission.
 The listener is 127.0.0.1:18080 and origin is 127.0.0.1:18081. This is not a
 transparent HTTP proxy: it intentionally drops origin metadata other than a
 small media-type allowlist and accepts only selected final statuses.
+
+The safety profile reads at most 8192 bytes per pull and buffers at most 1 MiB
+of logical response bytes per worker (eight pooled workers). It commits the
+response only after EOF and rejects oversized known- or unknown-length bodies
+with 502. This is not a physical heap bound: boxed values and runtime copies
+add overhead. True streaming requires a downstream abort primitive that cannot
+silently complete a truncated successful response.
 
 The current Java/Graal transport uses host HTTP machinery (including its
 client pool). Pooled actors are not a proof of shared socket pooling, actual
@@ -40,7 +47,7 @@ python3 tests/wire.py bash scripts/compiler.sh --platform=server --allow-net=127
    readiness-based TCP connect/listen/read/write and cancellation.
 2. Sharded origin pools with exclusive leases, bounded waiters, idle/age expiry,
    generation-safe retirement and global/per-origin connection budgets.
-3. Strict incremental HTTP/1.1 framing, header sanitization, TLS validation,
+3. Restore streaming with verified incomplete-response/abort semantics; strict incremental HTTP/1.1 framing, header sanitization, TLS validation,
    configured upstream allowlists and explicit safe-retry policy.
 4. Native compiled guest parity, formal pool lifecycle checking, adversarial
    wire tests and same-machine NGINX/Pingora/Atto benchmarks. No throughput

@@ -3,7 +3,7 @@
 fnc route_allowed(String target): bool {
   return target == "/" || target == "/health" || target == "/blob" ||
     target == "/missing" || target == "/large" || target == "/redirect" ||
-    target == "/encoding";
+    target == "/encoding" || target == "/empty" || target == "/no-content";
 }
 
 fnc status_allowed(int status): bool {
@@ -61,6 +61,7 @@ define actor ProxyWorker as
         request.set_header("Cache-Control", "no-store");
         request.set_header("X-Content-Type-Options", "nosniff");
         if status == 204 then
+          await response.close();
           await request.respond(204, content_type, "");
           return;
         fi
@@ -71,7 +72,15 @@ define actor ProxyWorker as
           // Read the first chunk before committing downstream headers.
           val first = await body.read_chunk(8192);
           if first.size == 0 then
+            await body.close();
+            await response.close();
             await request.respond(status, content_type, "");
+            return;
+          fi
+          if first.size > 8192 then
+            await body.close();
+            await response.close();
+            await request.respond(502, "text/plain", "origin chunk exceeds quota");
             return;
           fi
           await request.start(status, content_type);
@@ -80,7 +89,7 @@ define actor ProxyWorker as
           loop {
             val chunk = await body.read_chunk(8192);
             if chunk.size == 0 then break; fi
-            if chunk.size > remaining then
+            if chunk.size > 8192 || chunk.size > remaining then
               // Never publish a successful truncated response.
               request.abort();
               return;
@@ -89,6 +98,7 @@ define actor ProxyWorker as
             await request.write_bytes(chunk);
           }
           await body.close();
+          await response.close();
           await request.finish();
         } finally {
           await body.close();

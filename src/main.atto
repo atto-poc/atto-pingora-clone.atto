@@ -13,7 +13,7 @@ define actor ProxyWorker as
       val target = request.target;
       if !(target == "/" || target == "/health" || target == "/blob" ||
         target == "/missing" || target == "/large" || target == "/redirect" ||
-        target == "/encoding" || target == "/empty" || target == "/no-content" || target == "/chunked-large") do
+        target == "/encoding" || target == "/empty" || target == "/no-content" || target == "/chunked-large" || target == "/limit") do
         await request.respond(404, "text/plain", "route not configured");
         return;
       fi

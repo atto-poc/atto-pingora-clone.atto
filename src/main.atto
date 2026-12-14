@@ -47,17 +47,16 @@ define actor ProxyWorker as
           await request.respond(502, "text/plain", "unsupported origin response");
           return;
         fi
-        let String content_type = "application/octet-stream";
-        if media_types.size == 1 then
-          if media_types[0] == "text/plain" || media_types[0] == "text/plain; charset=utf-8" do
-            set content_type <- media_types[0];
-          else
-            if media_types[0] != "application/octet-stream" do
-              await request.respond(502, "text/plain", "unsupported origin media type");
-              return;
-            fi
-          fi
+        if media_types.size == 1 && media_types[0] != "text/plain" &&
+          media_types[0] != "text/plain; charset=utf-8" &&
+          media_types[0] != "application/octet-stream" do
+          await request.respond(502, "text/plain", "unsupported origin media type");
+          return;
         fi
+        // Select only fixed literals; no implicit ownership transfer from a header.
+        val String content_type = (media_types.size == 1 && media_types[0] == "text/plain")
+          ? "text/plain" : ((media_types.size == 1 && media_types[0] == "text/plain; charset=utf-8")
+          ? "text/plain; charset=utf-8" : "application/octet-stream");
         request.set_header("Cache-Control", "no-store");
         request.set_header("X-Content-Type-Options", "nosniff");
         if status == 204 do
@@ -85,7 +84,7 @@ define actor ProxyWorker as
           fi
           await request.start(status, content_type);
           await request.write_bytes(first);
-          set remaining <- remaining - first.size;
+          set remaining -= first.size;
           loop {
             val chunk = await body.read_chunk(8192);
             if chunk.size == 0 do break; fi
@@ -94,7 +93,7 @@ define actor ProxyWorker as
               request.abort();
               return;
             fi
-            set remaining <- remaining - chunk.size;
+            set remaining -= chunk.size;
             await request.write_bytes(chunk);
           }
           await body.close();

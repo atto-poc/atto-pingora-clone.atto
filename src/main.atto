@@ -1,16 +1,5 @@
 // Loopback-only v0 transport adapter. HTTP framing stays with the runtime.
 // No caller-controlled authority, credentials, redirects, retries or cache.
-fnc route_allowed(String target): bool {
-  return target == "/" || target == "/health" || target == "/blob" ||
-    target == "/missing" || target == "/large" || target == "/redirect" ||
-    target == "/encoding" || target == "/empty" || target == "/no-content";
-}
-
-fnc status_allowed(int status): bool {
-  return status == 200 || status == 204 || status == 400 ||
-    status == 404 || status == 410 || status == 500 || status == 503;
-}
-
 define actor ProxyWorker as
   receive(ActorMail<String> mail): void {
     val request = http.claim(mail.value);
@@ -20,7 +9,11 @@ define actor ProxyWorker as
         await request.respond(405, "text/plain", "method not supported");
         return;
       fi
-      if !route_allowed(request.target) do
+      // Closed, actor-local allowlist (no implicit file-level callable dependency).
+      val target = request.target;
+      if !(target == "/" || target == "/health" || target == "/blob" ||
+        target == "/missing" || target == "/large" || target == "/redirect" ||
+        target == "/encoding" || target == "/empty" || target == "/no-content") do
         await request.respond(404, "text/plain", "route not configured");
         return;
       fi
@@ -43,7 +36,9 @@ define actor ProxyWorker as
         val int status = response.status;
         val media_types = response.header_values("Content-Type");
         val encodings = response.header_values("Content-Encoding");
-        if !status_allowed(status) || encodings.size != 0 || media_types.size > 1 do
+        val bool supported_status = status == 200 || status == 204 || status == 400 ||
+          status == 404 || status == 410 || status == 500 || status == 503;
+        if !supported_status || encodings.size != 0 || media_types.size > 1 do
           await request.respond(502, "text/plain", "unsupported origin response");
           return;
         fi

@@ -50,6 +50,8 @@ class Origin(http.server.BaseHTTPRequestHandler):
     else:
       self.send_response(404 if self.path == "/missing" else 200)
       data = b"x" * (1048576 + 8192) if self.path == "/large" else PAYLOAD
+    if self.path == "/limit":
+      data = bytes(range(256)) * 4096
     self.send_header("Content-Type", "application/octet-stream")
     self.send_header("Content-Length", str(len(data)))
     self.end_headers()
@@ -97,13 +99,10 @@ class Wire(unittest.TestCase):
       results = list(pool.map(lambda _: request("/blob"), range(16)))
     self.assertEqual(results, [(200, PAYLOAD)] * 16)
   def test_oversized_aborts(self):
-    try:
-      status, data = request("/large")
-    except (http.client.IncompleteRead, http.client.RemoteDisconnected, ConnectionResetError):
-      pass
-    else:
-      self.assertNotEqual(status, 200, f"oversized body reported success: {len(data)} bytes")
+    self.assertEqual(request("/large")[0], 502)
     self.assertEqual(request("/blob"), (200, PAYLOAD))
+  def test_exact_quota_accepted(self):
+    self.assertEqual(request("/limit"), (200, bytes(range(256)) * 4096))
   def test_unknown_length_oversized_rejected_before_success(self):
     self.assertEqual(request("/chunked-large")[0], 502)
     self.assertEqual(request("/blob"), (200, PAYLOAD))

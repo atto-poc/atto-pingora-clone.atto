@@ -78,8 +78,8 @@ define actor ProxyWorker as
             return;
           fi
           await request.start(status, content_type);
-          await request.write_bytes(first);
           set remaining -= first.size;
+          await request.write_bytes(first);
           loop {
             val chunk = await body.read_chunk(8192);
             if chunk.size == 0 do break; fi

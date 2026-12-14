@@ -29,6 +29,7 @@ export class PoolLedger {
   }
   checkout(t){const i=this.#lookup(t,"idle");if(i<0||this.#closed||this.#slots[i].generation>=this.#max)return null;return this.#issue(i,"leased",true)}
   release(t,clean){const i=this.#lookup(t,"leased");if(i<0||typeof clean!=="boolean")return null;return this.#issue(i,clean&&!this.#closed&&this.#slots[i].generation<this.#max?"idle":"retiring")}
+  expire_idle(t){const i=this.#lookup(t,"idle");return i<0?null:this.#issue(i,"retiring")}
   revoke(t){for(const phase of ["opening","idle","leased"]){const i=this.#lookup(t,phase);if(i>=0)return this.#issue(i,"retiring")}return null}
   retired(t){const i=this.#lookup(t,"retiring");if(i<0)return false;const s=this.#slots[i];s.phase=s.generation===this.#max?"exhausted":"free";s.ticket=null;return true}
   shutdown(){this.#closed=true;const result=[];for(let i=0;i<this.#slots.length;i++){const s=this.#slots[i];if(this.#active(s))result.push(s.phase==="retiring"?s.ticket:this.#issue(i,"retiring"))}return result}

@@ -4,7 +4,7 @@ import {PoolLedger} from "./pool-ledger.mjs";
 import {reusableObservation} from "./reuse-policy.mjs";
 import {expiryDecision} from "./expiry-policy.mjs";
 export class TimedPool {
-  #pool; #tickets=new WeakMap(); #now=0; #age; #idle;
+  #pool; #tickets=new WeakMap(); #current=new Map(); #closed=false; #now=0; #age; #idle;
   constructor(origins,globalCap,perOriginCap,ageLimit,idleLimit,maxGeneration){
     if(![ageLimit,idleLimit].every(x=>Number.isSafeInteger(x)&&x>0))throw RangeError("limits");
     this.#pool=new PoolLedger(origins,globalCap,perOriginCap,maxGeneration);
@@ -12,8 +12,14 @@ export class TimedPool {
   }
   #tick(now){if(!Number.isSafeInteger(now)||now<this.#now)throw RangeError("nonmonotonic clock");this.#now=now}
   #get(ticket,phase){const t=this.#tickets.get(ticket);return t?.phase===phase?t:null}
-  #replace(old,next,phase,meta){if(old)this.#tickets.delete(old);if(next)this.#tickets.set(next,{...meta,phase});return next}
+  #replace(old,next,phase,meta){
+    if(old)this.#tickets.delete(old);
+    if(next){this.#tickets.set(next,{...meta,phase});this.#current.set(meta.slot,next);}
+    else this.#current.delete(meta.slot);
+    return next;
+  }
   reserve(origin,now){
+    if(this.#closed)return null;
     this.#tick(now);const before=this.#pool.snapshot().slots;
     const ticket=this.#pool.reserve(origin);if(!ticket)return null;
     const after=this.#pool.snapshot().slots;
@@ -47,6 +53,29 @@ export class TimedPool {
     const phase=this.#pool.snapshot().slots[t.slot].phase;
     return phase==="idle"?{idle:this.#replace(ticket,next,"idle",{...t,lastIdle:now}),retirement:null}:{idle:null,retirement:this.#replace(ticket,next,"retiring",t)};
   }
-  retired(ticket){if(!this.#get(ticket,"retiring"))return false;const ok=this.#pool.retired(ticket);if(ok)this.#tickets.delete(ticket);return ok}
+  revoke(ticket,now){
+    const t=this.#tickets.get(ticket);
+    if(!t||t.phase==="retiring")return null;
+    this.#tick(now);
+    return this.#replace(ticket,this.#pool.revoke(ticket),"retiring",t);
+  }
+  shutdown(now){
+    if(!this.#closed)this.#tick(now);
+    this.#closed=true;
+    const active=[...this.#current.entries()].sort((a,b)=>a[0]-b[0]);
+    const receipts=this.#pool.shutdown();
+    if(receipts.length!==active.length)throw Error("shutdown refinement");
+    for(let i=0;i<active.length;i++){
+      const [,old]=active[i], t=this.#tickets.get(old);
+      this.#replace(old,receipts[i],"retiring",t);
+    }
+    return receipts;
+  }
+  retired(ticket){
+    const t=this.#get(ticket,"retiring");if(!t)return false;
+    const ok=this.#pool.retired(ticket);
+    if(ok)this.#replace(ticket,null,"retiring",t);
+    return ok;
+  }
   snapshot(){return this.#pool.snapshot()}
 }

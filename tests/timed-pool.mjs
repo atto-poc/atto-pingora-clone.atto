@@ -63,3 +63,17 @@ for(const first of ["free","opening","idle","leased","retiring"])for(const secon
   shutdownCases++;
 }
 console.log("PASS shutdown fencing",shutdownCases,"phase pairs");
+
+let getterCalls=0,denied=0;
+const sparse=Array(2);sparse[1]="a";
+const accessor=["a"];Object.defineProperty(accessor,"0",{get(){getterCalls++;return "a"}});
+for(const origins of [sparse,accessor]){try{new TimedPool(origins,2,2,100,100,10)}catch{denied++}}
+ok(denied===2&&getterCalls===0,"reject sparse/accessor origins");
+for(const observed of [Object.create(clean),Object.defineProperty({...clean},"framing_complete",{get(){getterCalls++;return true}})]){
+  const p=new TimedPool(["a"],1,1,100,100,10);
+  const lease=p.checkout(p.connected(p.reserve("a",0),1).idle,1).lease;
+  const result=p.release(lease,observed,2);
+  ok(result.retirement&&!result.idle&&p.retired(result.retirement),"untrusted observation retires connection");denied++;
+}
+ok(getterCalls===0,"never invoke observation getter");
+console.log("PASS dense pool admission and observation records",denied);

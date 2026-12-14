@@ -1,3 +1,47 @@
 # Atto Pingora
 
-An independent AttoLang reverse proxy experiment inspired by Cloudflare Pingora. No Cloudflare code is copied. See the implementation pull requests for scope and verification status.
+Independent AttoLang reverse proxy experiment inspired by Cloudflare Pingora.
+No Cloudflare implementation code is copied. **Experimental, not production-ready.**
+
+## v0 scope
+
+The actual application is written in `src/main.atto`: a fixed loopback origin,
+pooled source actors, closed route list, bodyless GET, bounded binary response
+streaming, explicit await/backpressure, no automatic retry, no caller-selected
+upstream, no inbound header forwarding, and fail-closed media/status admission.
+The listener is 127.0.0.1:18080 and origin is 127.0.0.1:18081. This is not a
+transparent HTTP proxy: it intentionally drops origin metadata other than a
+small media-type allowlist and accepts only selected final statuses.
+
+The current Java/Graal transport uses host HTTP machinery (including its
+client pool). Pooled actors are not a proof of shared socket pooling, actual
+connection reuse, zero-copy, native AOT or throughput. No TLS, DNS, caching,
+HTTP/2/3, arbitrary routing, HEAD, request-body forwarding, retries or
+production security certification is claimed.
+
+## Verification
+
+`SOURCE_REF` pins the public Java compiler; the workflow builds it and checks
+and executes the real guest against a deterministic local origin. Python is
+test harness only, not a proxy or user-facing CLI. Until the exact-head run
+passes, this is unverified source, not a runnable release. Other backends are
+NOT_EXECUTED. No private checkout token is required.
+
+Run with JDK 25 and the pinned compiler built via Maven:
+```sh
+export ATTO_SOURCE_DIR=/path/to/atto-source.java
+bash scripts/compiler.sh --check --platform=server src/main.atto
+python3 tests/wire.py bash scripts/compiler.sh --platform=server --allow-net=127.0.0.1:18080,127.0.0.1:18081 src/main.atto
+```
+
+## Next milestones
+
+1. Replace the host HTTP adapter with native Atto framing and capability-scoped
+   readiness-based TCP connect/listen/read/write and cancellation.
+2. Sharded origin pools with exclusive leases, bounded waiters, idle/age expiry,
+   generation-safe retirement and global/per-origin connection budgets.
+3. Strict incremental HTTP/1.1 framing, header sanitization, TLS validation,
+   configured upstream allowlists and explicit safe-retry policy.
+4. Native compiled guest parity, formal pool lifecycle checking, adversarial
+   wire tests and same-machine NGINX/Pingora/Atto benchmarks. No throughput
+   claims until measurement.

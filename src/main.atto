@@ -1,0 +1,118 @@
+// Loopback-only v0 transport adapter. HTTP framing stays with the runtime.
+// No caller-controlled authority, credentials, redirects, retries or cache.
+fnc route_allowed(String target): bool {
+  return target == "/" || target == "/health" || target == "/blob" ||
+    target == "/missing" || target == "/large" || target == "/redirect" ||
+    target == "/encoding";
+}
+
+fnc status_allowed(int status): bool {
+  return status == 200 || status == 204 || status == 400 ||
+    status == 404 || status == 410 || status == 500 || status == 503;
+}
+
+define actor ProxyWorker as
+  receive(ActorMail<String> mail): void {
+    val request = http.claim(mail.value);
+    try {
+      if request.method != "GET" then
+        request.set_header("Allow", "GET");
+        await request.respond(405, "text/plain", "method not supported");
+        return;
+      fi
+      if !route_allowed(request.target) then
+        await request.respond(404, "text/plain", "route not configured");
+        return;
+      fi
+      // Never forward an inbound request body or framing.
+      if request.header("Transfer-Encoding") != "" ||
+        (request.header("Content-Length") != "" && request.header("Content-Length") != "0") then
+        await request.respond(400, "text/plain", "body not supported");
+        return;
+      fi
+      val inbound = await request.read_chunk(1);
+      if inbound.size != 0 then
+        await request.respond(400, "text/plain", "body not supported");
+        return;
+      fi
+      // Authority is static and route is an exact match against a closed set.
+      val response = await http.request("GET",
+        "http://127.0.0.1:18081" + request.target,
+        [("Accept", "application/octet-stream, text/plain"), ("Accept-Encoding", "identity")]);
+      try {
+        val int status = response.status;
+        val types = response.header_values("Content-Type");
+        val encodings = response.header_values("Content-Encoding");
+        if !status_allowed(status) || encodings.size != 0 || types.size > 1 then
+          await request.respond(502, "text/plain", "unsupported origin response");
+          return;
+        fi
+        let String content_type = "application/octet-stream";
+        if types.size == 1 then
+          if types[0] == "text/plain" || types[0] == "text/plain; charset=utf-8" then
+            set content_type <- types[0];
+          else
+            if types[0] != "application/octet-stream" then
+              await request.respond(502, "text/plain", "unsupported origin media type");
+              return;
+            fi
+          fi
+        fi
+        request.set_header("Cache-Control", "no-store");
+        request.set_header("X-Content-Type-Options", "nosniff");
+        if status == 204 then
+          await request.respond(204, content_type, "");
+          return;
+        fi
+        val body = response.take_body();
+        try {
+          // One bounded read and one awaited write; no detached producer.
+          let int remaining = 1048576;
+          // Read the first chunk before committing downstream headers.
+          val first = await body.read_chunk(8192);
+          if first.size == 0 then
+            await request.respond(status, content_type, "");
+            return;
+          fi
+          await request.start(status, content_type);
+          await request.write_bytes(first);
+          set remaining <- remaining - first.size;
+          loop {
+            val chunk = await body.read_chunk(8192);
+            if chunk.size == 0 then break; fi
+            if chunk.size > remaining then
+              // Never publish a successful truncated response.
+              request.abort();
+              return;
+            fi
+            set remaining <- remaining - chunk.size;
+            await request.write_bytes(chunk);
+          }
+          await body.close();
+          await request.finish();
+        } finally {
+          await body.close();
+        }
+      } finally {
+        await response.close();
+      }
+    } catch (failure) {
+      if request.can_respond then
+        await request.respond(502, "text/plain", "origin unavailable");
+      else
+        request.abort();
+      fi
+    }
+    return;
+  }
+end
+
+pub susp fnc main(): void {
+  val server = http.listen("127.0.0.1", 18080, 16, 1048576, 10000);
+  val handler = http.handler("ProxyWorker").pooled(8);
+  stdio.println(server.port);
+  loop {
+    val request = await server.accept();
+    handler.dispatch(rt mut borrow request);
+  }
+}

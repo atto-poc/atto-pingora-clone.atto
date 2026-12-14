@@ -27,6 +27,18 @@ class Origin(http.server.BaseHTTPRequestHandler):
       self.send_header("Content-Length", "0")
       self.end_headers()
       return
+    if self.path == "/chunked-large":
+      self.send_response(200)
+      self.send_header("Content-Type", "application/octet-stream")
+      self.send_header("Transfer-Encoding", "chunked")
+      self.end_headers()
+      try:
+        for _ in range(129):
+          self.wfile.write(b"2000\r\n" + b"x" * 8192 + b"\r\n")
+        self.wfile.write(b"0\r\n\r\n")
+      except (BrokenPipeError, ConnectionResetError):
+        pass
+      return
     if self.path == "/redirect":
       self.send_response(302)
       self.send_header("Location", "http://127.0.0.1:9/")
@@ -38,6 +50,8 @@ class Origin(http.server.BaseHTTPRequestHandler):
     else:
       self.send_response(404 if self.path == "/missing" else 200)
       data = b"x" * (1048576 + 8192) if self.path == "/large" else PAYLOAD
+    if self.path == "/limit":
+      data = bytes(range(256)) * 4096
     self.send_header("Content-Type", "application/octet-stream")
     self.send_header("Content-Length", str(len(data)))
     self.end_headers()
@@ -85,12 +99,12 @@ class Wire(unittest.TestCase):
       results = list(pool.map(lambda _: request("/blob"), range(16)))
     self.assertEqual(results, [(200, PAYLOAD)] * 16)
   def test_oversized_aborts(self):
-    try:
-      status, data = request("/large")
-    except (http.client.IncompleteRead, http.client.RemoteDisconnected, ConnectionResetError):
-      pass
-    else:
-      self.assertNotEqual(status, 200, f"oversized body reported success: {len(data)} bytes")
+    self.assertEqual(request("/large")[0], 502)
+    self.assertEqual(request("/blob"), (200, PAYLOAD))
+  def test_exact_quota_accepted(self):
+    self.assertEqual(request("/limit"), (200, bytes(range(256)) * 4096))
+  def test_unknown_length_oversized_rejected_before_success(self):
+    self.assertEqual(request("/chunked-large")[0], 502)
     self.assertEqual(request("/blob"), (200, PAYLOAD))
 
 if __name__ == "__main__":
@@ -102,17 +116,22 @@ if __name__ == "__main__":
   with open("guest.log", "w+") as log:
     guest = subprocess.Popen(sys.argv[1:], stdout=log, stderr=subprocess.STDOUT)
     try:
+      last_probe = "no attempt"
       for _ in range(240):
         if guest.poll() is not None:
           raise RuntimeError(f"guest exited: {guest.returncode}")
         try:
-          if request("/health") == (200, PAYLOAD):
+          status, body = request("/health")
+          if (status, body) == (200, PAYLOAD):
             break
-        except (OSError, http.client.HTTPException):
-          pass
+          last_probe = f"status={status} size={len(body)} prefix={body[:96]!r}"
+        except (OSError, http.client.HTTPException) as failure:
+          last_probe = f"{type(failure).__name__}: {str(failure)[:160]}"
         time.sleep(.25)
       else:
-        raise RuntimeError("guest did not pass real readiness probe")
+        with lock:
+          hit_count = len(hits)
+        raise RuntimeError(f"guest did not pass real readiness probe; origin hits={hit_count}; last={last_probe}")
       result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(Wire))
       if not result.wasSuccessful():
         raise SystemExit(1)

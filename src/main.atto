@@ -1,16 +1,5 @@
 // Loopback-only v0 transport adapter. HTTP framing stays with the runtime.
 // No caller-controlled authority, credentials, redirects, retries or cache.
-fnc route_allowed(String target): bool {
-  return target == "/" || target == "/health" || target == "/blob" ||
-    target == "/missing" || target == "/large" || target == "/redirect" ||
-    target == "/encoding" || target == "/empty" || target == "/no-content";
-}
-
-fnc status_allowed(int status): bool {
-  return status == 200 || status == 204 || status == 400 ||
-    status == 404 || status == 410 || status == 500 || status == 503;
-}
-
 define actor ProxyWorker as
   receive(ActorMail<String> mail): void {
     val request = http.claim(mail.value);
@@ -20,7 +9,11 @@ define actor ProxyWorker as
         await request.respond(405, "text/plain", "method not supported");
         return;
       fi
-      if !route_allowed(request.target) do
+      // Closed, actor-local allowlist (no implicit file-level callable dependency).
+      val target = request.target;
+      if !(target == "/" || target == "/health" || target == "/blob" ||
+        target == "/missing" || target == "/large" || target == "/redirect" ||
+        target == "/encoding" || target == "/empty" || target == "/no-content" || target == "/chunked-large" || target == "/limit") do
         await request.respond(404, "text/plain", "route not configured");
         return;
       fi
@@ -41,23 +34,24 @@ define actor ProxyWorker as
         [("Accept", "application/octet-stream, text/plain"), ("Accept-Encoding", "identity")]);
       try {
         val int status = response.status;
-        val types = response.header_values("Content-Type");
+        val media_types = response.header_values("Content-Type");
         val encodings = response.header_values("Content-Encoding");
-        if !status_allowed(status) || encodings.size != 0 || types.size > 1 do
+        val bool supported_status = status == 200 || status == 204 || status == 400 ||
+          status == 404 || status == 410 || status == 500 || status == 503;
+        if !supported_status || encodings.size != 0 || media_types.size > 1 do
           await request.respond(502, "text/plain", "unsupported origin response");
           return;
         fi
-        let String content_type = "application/octet-stream";
-        if types.size == 1 then
-          if types[0] == "text/plain" || types[0] == "text/plain; charset=utf-8" do
-            set content_type <- types[0];
-          else
-            if types[0] != "application/octet-stream" do
-              await request.respond(502, "text/plain", "unsupported origin media type");
-              return;
-            fi
-          fi
+        if media_types.size == 1 && media_types[0] != "text/plain" &&
+          media_types[0] != "text/plain; charset=utf-8" &&
+          media_types[0] != "application/octet-stream" do
+          await request.respond(502, "text/plain", "unsupported origin media type");
+          return;
         fi
+        // Select only fixed literals; no implicit ownership transfer from a header.
+        val String content_type = (media_types.size == 1 && media_types[0] == "text/plain")
+          ? "text/plain" : ((media_types.size == 1 && media_types[0] == "text/plain; charset=utf-8")
+          ? "text/plain; charset=utf-8" : "application/octet-stream");
         request.set_header("Cache-Control", "no-store");
         request.set_header("X-Content-Type-Options", "nosniff");
         if status == 204 do
@@ -67,39 +61,32 @@ define actor ProxyWorker as
         fi
         val body = response.take_body();
         try {
-          // One bounded read and one awaited write; no detached producer.
+          // v0 safety profile: buffer at most 1 MiB of logical response bytes
+          // before committing downstream status. The current chunked runtime
+          // cannot guarantee a client-visible failure after a committed abort.
+          // Restore streaming only with verified incomplete-response framing.
+          let mut Array<int> buffered = new Array<int>();
           let int remaining = 1048576;
-          // Read the first chunk before committing downstream headers.
-          val first = await body.read_chunk(8192);
-          if first.size == 0 do
-            await body.close();
-            await response.close();
-            await request.respond(status, content_type, "");
-            return;
-          fi
-          if first.size > 8192 do
-            await body.close();
-            await response.close();
-            await request.respond(502, "text/plain", "origin chunk exceeds quota");
-            return;
-          fi
-          await request.start(status, content_type);
-          await request.write_bytes(first);
-          set remaining <- remaining - first.size;
           loop {
             val chunk = await body.read_chunk(8192);
             if chunk.size == 0 do break; fi
             if chunk.size > 8192 || chunk.size > remaining do
-              // Never publish a successful truncated response.
-              request.abort();
+              await body.close();
+              await response.close();
+              await request.respond(502, "text/plain", "origin response exceeds quota");
               return;
             fi
-            set remaining <- remaining - chunk.size;
-            await request.write_bytes(chunk);
+            set remaining -= chunk.size;
+            let int index = 0;
+            loop {
+              if index >= chunk.size do break; fi
+              buffered.add(chunk[index]);
+              set index += 1;
+            }
           }
           await body.close();
           await response.close();
-          await request.finish();
+          await request.respond_bytes(status, content_type, buffered);
         } finally {
           await body.close();
         }

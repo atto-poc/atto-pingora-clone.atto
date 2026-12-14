@@ -1,0 +1,3 @@
+# Pool age and idle expiry
+
+Use monotonic nonnegative safe-integer ticks in one clock domain. A lease's original open time is never reset by reuse; idle time is set on clean release. Expire at equality (age takes precedence for diagnostics). Invalid clock order or limits must deny reuse. Compare elapsed differences, not potentially overflowing absolute deadline sums. The pool owner must sample expiry before checkout and fence timer deliveries against phase/lease identity. This reference decides policy only; it neither schedules timers nor proves runtime clock provenance. Run `node tests/expiry-policy.mjs`.

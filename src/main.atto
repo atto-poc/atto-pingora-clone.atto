@@ -41,18 +41,18 @@ define actor ProxyWorker as
         [("Accept", "application/octet-stream, text/plain"), ("Accept-Encoding", "identity")]);
       try {
         val int status = response.status;
-        val types = response.header_values("Content-Type");
+        val media_types = response.header_values("Content-Type");
         val encodings = response.header_values("Content-Encoding");
-        if !status_allowed(status) || encodings.size != 0 || types.size > 1 do
+        if !status_allowed(status) || encodings.size != 0 || media_types.size > 1 do
           await request.respond(502, "text/plain", "unsupported origin response");
           return;
         fi
         let String content_type = "application/octet-stream";
-        if types.size == 1 then
-          if types[0] == "text/plain" || types[0] == "text/plain; charset=utf-8" do
-            set content_type <- types[0];
+        if media_types.size == 1 then
+          if media_types[0] == "text/plain" || media_types[0] == "text/plain; charset=utf-8" do
+            set content_type <- media_types[0];
           else
-            if types[0] != "application/octet-stream" do
+            if media_types[0] != "application/octet-stream" do
               await request.respond(502, "text/plain", "unsupported origin media type");
               return;
             fi

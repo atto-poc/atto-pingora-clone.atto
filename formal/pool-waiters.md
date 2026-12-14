@@ -1,0 +1,3 @@
+# Bounded FIFO waiter lifecycle
+
+Run `node formal/pool-waiters.mjs`. Three request identities, two generations, two queued waiters and one physical lease per shard. Exhaustive reachable-state checks cover FIFO grant order, bounded queue and physical capacity, queued cancellation, stale tickets, exhaustion, shutdown, and credit remaining charged until physical retirement. Conditional progress assumes the current lease retires and the head is scheduled; no unconditional liveness, cross-origin fairness, socket behavior, or actual compiler/runtime refinement is claimed. Authoring result: {"states":582,"edges":26772,"stale":17460,"grants":126,"queuedCancel":534,"retired":228,"progressWitness":366}.

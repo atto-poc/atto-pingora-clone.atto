@@ -27,6 +27,18 @@ class Origin(http.server.BaseHTTPRequestHandler):
       self.send_header("Content-Length", "0")
       self.end_headers()
       return
+    if self.path == "/chunked-large":
+      self.send_response(200)
+      self.send_header("Content-Type", "application/octet-stream")
+      self.send_header("Transfer-Encoding", "chunked")
+      self.end_headers()
+      try:
+        for _ in range(129):
+          self.wfile.write(b"2000\r\n" + b"x" * 8192 + b"\r\n")
+        self.wfile.write(b"0\r\n\r\n")
+      except (BrokenPipeError, ConnectionResetError):
+        pass
+      return
     if self.path == "/redirect":
       self.send_response(302)
       self.send_header("Location", "http://127.0.0.1:9/")
@@ -91,6 +103,9 @@ class Wire(unittest.TestCase):
       pass
     else:
       self.assertNotEqual(status, 200, f"oversized body reported success: {len(data)} bytes")
+    self.assertEqual(request("/blob"), (200, PAYLOAD))
+  def test_unknown_length_oversized_rejected_before_success(self):
+    self.assertEqual(request("/chunked-large")[0], 502)
     self.assertEqual(request("/blob"), (200, PAYLOAD))
 
 if __name__ == "__main__":

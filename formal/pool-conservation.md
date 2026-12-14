@@ -1,0 +1,5 @@
+# Symbolic origin-pool accounting
+
+Run `z3 formal/pool-conservation.smt2`. Expected outcomes: four UNSAT (no counterexample to inductive invariant, exact charge conservation, closed admission, dirty release) and two SAT witnesses (reserve and post-seal retirement). The author executed the exact SMT-LIB file with the local libz3 C API. Removing both admission capacity guards produced SAT for the invariant query, a negative control. Exact Git blob: c6af15a9945120c98faabcd3a219e300fad6453c.
+
+This uses unbounded mathematical integers with positive capacities and a fixed nonnegative aggregate charge for other origins during each atomic abstract action. It establishes one-step preservation; the empty open pool is an initial invariant state when other charge fits global capacity. It assumes serialized global accounting, valid phase/physical retirement observations, and no machine overflow. It neither proves concurrency linearization nor generation identity, finite-width arithmetic, HTTP framing, or implementation refinement. The bounded pool lifecycle model covers a separate ticket state space.

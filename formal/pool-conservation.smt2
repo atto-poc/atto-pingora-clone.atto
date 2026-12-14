@@ -1,0 +1,71 @@
+; Abstract integer accounting for one origin and the aggregate of all others.
+; No claim of scheduler atomicity, socket identity or concrete implementation.
+(set-logic QF_LIA)
+(declare-const global_cap Int)
+(declare-const origin_cap Int)
+(declare-const opening Int)
+(declare-const idle Int)
+(declare-const leased Int)
+(declare-const retiring Int)
+(declare-const other Int)
+(declare-const closed Bool)
+(declare-const op Int)
+(define-fun live () Int (+ opening idle leased retiring))
+(define-fun inv ((o Int) (i Int) (l Int) (r Int) (c Bool)) Bool
+  (and (>= o 0) (>= i 0) (>= l 0) (>= r 0)
+       (<= (+ o i l r) origin_cap)
+       (<= (+ o i l r other) global_cap)
+       (=> c (= (+ o i l) 0))))
+(assert (and (> global_cap 0) (> origin_cap 0) (>= other 0)))
+(assert (inv opening idle leased retiring closed))
+; 0 noop, 1 reserve, 2 connected, 3 checkout, 4 clean release,
+; 5 dirty release, 6 expire idle, 7 cancel opening, 8 physical retire,
+; 9 seal and move every remaining active slot into retirement.
+(define-fun enabled () Bool
+  (or (= op 0)
+      (and (= op 1) (not closed) (< live origin_cap) (< (+ live other) global_cap))
+      (and (= op 2) (not closed) (> opening 0))
+      (and (= op 3) (not closed) (> idle 0))
+      (and (= op 4) (not closed) (> leased 0))
+      (and (= op 5) (> leased 0))
+      (and (= op 6) (> idle 0))
+      (and (= op 7) (> opening 0))
+      (and (= op 8) (> retiring 0))
+      (= op 9)))
+(define-fun no () Int (ite (= op 9) 0 (+ opening (ite (= op 1) 1 0) (ite (or (= op 2) (= op 7)) (- 1) 0))))
+(define-fun ni () Int (ite (= op 9) 0 (+ idle (ite (or (= op 2) (= op 4)) 1 0) (ite (or (= op 3) (= op 6)) (- 1) 0))))
+(define-fun nl () Int (ite (= op 9) 0 (+ leased (ite (= op 3) 1 0) (ite (or (= op 4) (= op 5)) (- 1) 0))))
+(define-fun nr () Int (ite (= op 9) live (+ retiring (ite (or (= op 5) (= op 6) (= op 7)) 1 0) (ite (= op 8) (- 1) 0))))
+(define-fun nc () Bool (or closed (= op 9)))
+(define-fun next_live () Int (+ no ni nl nr))
+(assert enabled)
+; Inductive invariant preservation for any nonnegative integer capacities.
+(push)
+(assert (not (inv no ni nl nr nc)))
+(check-sat)
+(pop)
+; All changes in charged count are exactly reserve +1 or physical retire -1.
+(push)
+(assert (not (= next_live (+ live (ite (= op 1) 1 (ite (= op 8) (- 1) 0))))))
+(check-sat)
+(pop)
+; No new usable connection after irreversible seal.
+(push)
+(assert (and closed (or (not nc) (> (+ no ni nl) 0))))
+(check-sat)
+(pop)
+; Dirty release never increments idle count.
+(push)
+(assert (and (= op 5) (not (and (= ni idle) (= nr (+ retiring 1))))))
+(check-sat)
+(pop)
+; Positive witness: reserve is possible in an empty open pool.
+(push)
+(assert (and (= op 1) (= live 0) (= other 0) (not closed)))
+(check-sat)
+(pop)
+; Positive witness: retirement after seal is possible.
+(push)
+(assert (and (= op 8) closed (> retiring 0)))
+(check-sat)
+(pop)

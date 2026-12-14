@@ -1,0 +1,5 @@
+# Origin pool reference model
+
+This executable reference model explores all reachable states for three slots assigned to two origins, global capacity two, per-origin capacity one, and generations 0–3. It checks admission conservation, exclusive leases, stale-ticket no-ops, no dirty reuse, retirement receipts, generation exhaustion and shutdown. Conditional drain assumes physical close receipts arrive; no unconditional liveness claim. Retiring sockets remain charged. Every acquisition increments generation; an exhausted slot cannot wrap. Transitions are atomic abstract actions, not a proof of runtime atomicity or HTTP framing. Clean release is an abstract trusted observation requiring complete framing and I/O retirement in the real implementation.
+
+Run: `node formal/pool-lifecycle.mjs`. The initial authoring execution explored 1840 states and 200560 transitions; stale events: 149040. A real backend must refine these actions and demonstrate wire-level reuse and cleanup. This does not certify any Atto compiler.

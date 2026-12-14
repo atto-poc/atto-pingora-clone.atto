@@ -3,8 +3,11 @@ export class PoolLedger {
   #slots; #global; #perOrigin; #max; #closed=false; #tickets=new WeakMap();
   constructor(origins,globalCap,perOriginCap,maxGeneration=Number.MAX_SAFE_INTEGER){
     const valid=n=>Number.isSafeInteger(n)&&n>0;
-    if(!Array.isArray(origins)||!origins.length||!origins.every(x=>typeof x==="string"&&x.length>0)||!valid(globalCap)||!valid(perOriginCap)||!valid(maxGeneration))throw new RangeError("invalid limits");
-    this.#slots=origins.map(origin=>({origin,phase:"free",generation:0,ticket:null}));
+    if(!Array.isArray(origins)||!origins.length||!Array.from({length:origins.length},(_,i)=>i).every(i=>{
+      const d=Object.getOwnPropertyDescriptor(origins,String(i));
+      return d&&Object.hasOwn(d,"value")&&typeof d.value==="string"&&d.value.length>0;
+    })||!valid(globalCap)||!valid(perOriginCap)||!valid(maxGeneration))throw new RangeError("invalid limits");
+    this.#slots=Array.from({length:origins.length},(_,i)=>({origin:Object.getOwnPropertyDescriptor(origins,String(i)).value,phase:"free",generation:0,ticket:null}));
     this.#global=globalCap;this.#perOrigin=perOriginCap;this.#max=maxGeneration;
   }
   #active(s){return !["free","exhausted"].includes(s.phase)}

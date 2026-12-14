@@ -20,18 +20,18 @@ define actor ProxyWorker as
         await request.respond(405, "text/plain", "method not supported");
         return;
       fi
-      if !route_allowed(request.target) then
+      if !route_allowed(request.target) do
         await request.respond(404, "text/plain", "route not configured");
         return;
       fi
       // Never forward an inbound request body or framing.
       if request.header("Transfer-Encoding") != "" ||
-        (request.header("Content-Length") != "" && request.header("Content-Length") != "0") then
+        (request.header("Content-Length") != "" && request.header("Content-Length") != "0") do
         await request.respond(400, "text/plain", "body not supported");
         return;
       fi
       val inbound = await request.read_chunk(1);
-      if inbound.size != 0 then
+      if inbound.size != 0 do
         await request.respond(400, "text/plain", "body not supported");
         return;
       fi
@@ -43,16 +43,16 @@ define actor ProxyWorker as
         val int status = response.status;
         val types = response.header_values("Content-Type");
         val encodings = response.header_values("Content-Encoding");
-        if !status_allowed(status) || encodings.size != 0 || types.size > 1 then
+        if !status_allowed(status) || encodings.size != 0 || types.size > 1 do
           await request.respond(502, "text/plain", "unsupported origin response");
           return;
         fi
         let String content_type = "application/octet-stream";
-        if types.size == 1 then
+        if types.size == 1 do
           if types[0] == "text/plain" || types[0] == "text/plain; charset=utf-8" then
             set content_type <- types[0];
           else
-            if types[0] != "application/octet-stream" then
+            if types[0] != "application/octet-stream" do
               await request.respond(502, "text/plain", "unsupported origin media type");
               return;
             fi
@@ -71,13 +71,13 @@ define actor ProxyWorker as
           let int remaining = 1048576;
           // Read the first chunk before committing downstream headers.
           val first = await body.read_chunk(8192);
-          if first.size == 0 then
+          if first.size == 0 do
             await body.close();
             await response.close();
             await request.respond(status, content_type, "");
             return;
           fi
-          if first.size > 8192 then
+          if first.size > 8192 do
             await body.close();
             await response.close();
             await request.respond(502, "text/plain", "origin chunk exceeds quota");
@@ -107,7 +107,7 @@ define actor ProxyWorker as
         await response.close();
       }
     } catch (failure) {
-      if request.can_respond then
+      if request.can_respond do
         await request.respond(502, "text/plain", "origin unavailable");
       else
         request.abort();
@@ -123,6 +123,6 @@ pub susp fnc main(): void {
   stdio.println(server.port);
   loop {
     val request = await server.accept();
-    handler.dispatch(rt mut borrow request);
+    handler.dispatch(borrow! mut request);
   }
 }

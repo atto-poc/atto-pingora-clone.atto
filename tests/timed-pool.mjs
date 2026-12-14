@@ -22,3 +22,44 @@ ok(p.snapshot().charged===2&&p.retired(r.retirement)&&p.snapshot().charged===1,"
 ok(p.checkout(cb.idle,1).lease,"other origin slot unaffected");
 const q=new TimedPool(["a"],1,1,10,5,1);const qr=q.connected(q.reserve("a",0),1);ok(qr.retirement&&!qr.idle&&q.retired(qr.retirement),"opening generation exhausted");
 console.log("PASS ticket-owned clock",cases,"histories and multi-slot/rollback checks");
+
+let shutdownCases=0;
+for(const first of ["free","opening","idle","leased","retiring"])for(const second of ["free","opening","idle","leased","retiring"]){
+  const p=new TimedPool(["a","b"],2,1,100,100,10);
+  function reach(origin,phase){
+    if(phase==="free")return null;
+    const opening=p.reserve(origin,0);
+    if(phase==="opening")return opening;
+    const idle=p.connected(opening,1).idle;
+    if(phase==="idle")return idle;
+    const lease=p.checkout(idle,1).lease;
+    return phase==="leased"?lease:p.revoke(lease,1);
+  }
+  // All transitions run at the same logical time after setup.
+  // Reserve at time zero before either connection is completed.
+  const opens=[first==="free"?null:p.reserve("a",0),second==="free"?null:p.reserve("b",0)];
+  function advance(opening,phase){
+    if(!opening||phase==="opening")return opening;
+    const idle=p.connected(opening,1).idle;
+    if(phase==="idle")return idle;
+    const lease=p.checkout(idle,1).lease;
+    return phase==="leased"?lease:p.revoke(lease,1);
+  }
+  const old=[advance(opens[0],first),advance(opens[1],second)];
+  const before=p.snapshot().charged,receipts=p.shutdown(2);
+  ok(receipts.length===before&&p.snapshot().charged===before,"shutdown retains charge");
+  ok(p.snapshot().closed&&p.reserve("a",999)===null,"sealed admission");
+  const repeated=p.shutdown(0);
+  ok(repeated.every((x,i)=>x===receipts[i]),"idempotent shutdown");
+  for(const t of [...opens,...old].filter(Boolean)){
+    ok(p.connected(t,999)===null,"late connect");
+    ok(p.checkout(t,999).lease===null,"late checkout");
+    ok(p.release(t,clean,999)===null,"late release");
+    ok(p.revoke(t,999)===null,"late revoke");
+    if(!receipts.includes(t))ok(!p.retired(t),"stale retirement");
+  }
+  for(const t of receipts){ok(p.retired(t)&&!p.retired(t),"exactly once retirement")}
+  ok(p.snapshot().charged===0&&p.shutdown(2).length===0,"drained");
+  shutdownCases++;
+}
+console.log("PASS shutdown fencing",shutdownCases,"phase pairs");

@@ -102,17 +102,22 @@ if __name__ == "__main__":
   with open("guest.log", "w+") as log:
     guest = subprocess.Popen(sys.argv[1:], stdout=log, stderr=subprocess.STDOUT)
     try:
+      last_probe = "no attempt"
       for _ in range(240):
         if guest.poll() is not None:
           raise RuntimeError(f"guest exited: {guest.returncode}")
         try:
-          if request("/health") == (200, PAYLOAD):
+          status, body = request("/health")
+          if (status, body) == (200, PAYLOAD):
             break
-        except (OSError, http.client.HTTPException):
-          pass
+          last_probe = f"status={status} size={len(body)} prefix={body[:96]!r}"
+        except (OSError, http.client.HTTPException) as failure:
+          last_probe = f"{type(failure).__name__}: {str(failure)[:160]}"
         time.sleep(.25)
       else:
-        raise RuntimeError("guest did not pass real readiness probe")
+        with lock:
+          hit_count = len(hits)
+        raise RuntimeError(f"guest did not pass real readiness probe; origin hits={hit_count}; last={last_probe}")
       result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(Wire))
       if not result.wasSuccessful():
         raise SystemExit(1)

@@ -13,7 +13,7 @@ define actor ProxyWorker as
       val target = request.target;
       if !(target == "/" || target == "/health" || target == "/blob" ||
         target == "/missing" || target == "/large" || target == "/redirect" ||
-        target == "/encoding" || target == "/empty" || target == "/no-content") do
+        target == "/encoding" || target == "/empty" || target == "/no-content" || target == "/chunked-large") do
         await request.respond(404, "text/plain", "route not configured");
         return;
       fi
@@ -61,39 +61,32 @@ define actor ProxyWorker as
         fi
         val body = response.take_body();
         try {
-          // One bounded read and one awaited write; no detached producer.
+          // v0 safety profile: buffer at most 1 MiB of logical response bytes
+          // before committing downstream status. The current chunked runtime
+          // cannot guarantee a client-visible failure after a committed abort.
+          // Restore streaming only with verified incomplete-response framing.
+          let mut Array<int> buffered = new Array<int>();
           let int remaining = 1048576;
-          // Read the first chunk before committing downstream headers.
-          val first = await body.read_chunk(8192);
-          if first.size == 0 do
-            await body.close();
-            await response.close();
-            await request.respond(status, content_type, "");
-            return;
-          fi
-          if first.size > 8192 do
-            await body.close();
-            await response.close();
-            await request.respond(502, "text/plain", "origin chunk exceeds quota");
-            return;
-          fi
-          await request.start(status, content_type);
-          set remaining -= first.size;
-          await request.write_bytes(first);
           loop {
             val chunk = await body.read_chunk(8192);
             if chunk.size == 0 do break; fi
             if chunk.size > 8192 || chunk.size > remaining do
-              // Never publish a successful truncated response.
-              request.abort();
+              await body.close();
+              await response.close();
+              await request.respond(502, "text/plain", "origin response exceeds quota");
               return;
             fi
             set remaining -= chunk.size;
-            await request.write_bytes(chunk);
+            let int index = 0;
+            loop {
+              if index >= chunk.size do break; fi
+              buffered.add(chunk[index]);
+              set index += 1;
+            }
           }
           await body.close();
           await response.close();
-          await request.finish();
+          await request.respond_bytes(status, content_type, buffered);
         } finally {
           await body.close();
         }

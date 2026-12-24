@@ -1,0 +1,280 @@
+// Feature coverage: declarations, control, errors, async (proxy edition).
+// Second independent copy of the features in atto-crdt / persistent-data.
+import "std.collections" as collections;
+import namespace stdio from std.io;
+
+/* Block /* nested */ comments. */
+
+define record Route as {
+  string host;
+  int port;
+} end
+
+define enum Method as
+  Get = 1
+  Post = 2
+end
+
+define trait Handler as
+  pub fnc handle(): int { return 200; }
+end
+
+define type Port = int;
+define const DEFAULT_PORT: int = 80;
+
+define state container Pool as
+  mut int idle = 0;
+end
+
+define virtual actor Upstream as
+  mut int requests = 0;
+end
+
+define serial actor Proxy receives string emits string as
+  state {
+    mut int forwarded = 0;
+  }
+  on_start(): void { return; }
+  on_stop(): void { return; }
+  receive(ActorMail<string> mail) -> void {
+    set self.forwarded <- self.forwarded + 1;
+  }
+end
+
+define persistent actor CacheActor as
+  state {
+    mut int entries = 0;
+  }
+  receive(ActorMail<int> mail) -> void {
+    set self.entries <- self.entries + mail.value;
+  }
+end
+
+define durable actor StoreActor as
+  state {
+    mut int stored = 0;
+  }
+  receive(ActorMail<int> mail) -> void {
+    set self.stored <- self.stored + mail.value;
+  }
+end
+
+define abstract class Backend as
+  pub fnc healthy(): bool { return true; }
+end
+
+define class Wrap<T> as
+  mut T value;
+  constructor(T v) { self.value = v; }
+  pub static fnc make(int v): Wrap<int> { return new Wrap<int>(v); }
+  pub fnc get(): T { return self.value; }
+end
+
+define class HttpBackend extends Backend implements Handler as
+  pub override fnc healthy(): bool { return true; }
+  pub fnc handle(): int { return 200; }
+end
+
+fnc check(bool ok, string scenario): void {
+  if !ok do throw! new Error(scenario); fi
+}
+
+fnc first<T>(Array<T> xs): T {
+  if xs.size == 0 do throw! new Error("first of empty"); fi
+  return xs.get(0);
+}
+
+fnc bump(mut int n): int { n = n + 1; return n; }
+
+fnc parse_int(string s): int {
+  if s == "42" do return 42; fi
+  throw! new Error("bad int");
+}
+
+routine fetch(int id): int { return id * 2; }
+
+pub susp fnc load(int id): int { return id + 1; }
+
+pub suspends fnc load2(int id): int { return id + 2; }
+
+async routine fetch2(int id): int { return id * 3; }
+
+fnc exercise(): void {
+  val Route r = Route(host = "example", port = 80);
+  check(r.port == 80, "record literal");
+  do match<void> Method.Get over
+    on Method.Get -> { check(true, "get arm"); }
+    on Method.Post -> { check(false, "post arm"); }
+  end
+  do match<void> 2 over
+    on 1 -> { stdio.println("one"); }
+    on _ -> { stdio.println("other"); }
+  end
+  val Port p = 80;
+  check(p == 80 && DEFAULT_PORT == 80, "alias and define const");
+  const int limit = 10;
+  const mut int counter = 0;
+  set counter <- counter + 1;
+  check(limit == 10 && counter == 1, "const local and const mut");
+  val Wrap<int> wrap = Wrap<int>.make(11);
+  check(wrap.get() == 11, "generic class static make");
+  val Array<int> xs = [1, 2, 3];
+  check(first(xs) == 1, "generic fnc first");
+  check(bump(1) == 2, "mut param");
+  val int pick = if xs.size > 0 then 1 else 2 fi;
+  check(pick == 1, "value if then");
+  do if xs.size > 0 then
+    check(true, "do if");
+  fi
+  check(xs.size > 0 and not false or false, "and/or/not");
+  check(1 eq 1 && 1 neq 2, "eq/neq");
+  val float rate = 1.5;
+  val double pi = 3.14159;
+  val decimal price = 2.5;
+  val i64 big = 9223372036854775807;
+  val u32 small = 3;
+  check(rate * 2.0 == 3.0 && pi > 3.0 && price > 2.0 && big > 0 && small == 3, "numeric types");
+  check(1 & 2 == 0 && 1 ^^ 2 == 3 && 1 | 2 == 3, "bitwise & | ^^");
+  check(7 % 3 == 1, "modulo");
+  check(~0 == -1, "unary ~");
+  val symbol = #ready;
+  let int α = 1;
+  let int λ = 2;
+  let int 值 = 3;
+  check(α + λ + 值 == 6, "Greek/Han identifiers");
+  val (int, string) pair = (1, "one");
+  check(pair.0 == 1, "tuple literal");
+  val (int) -> int doubler = |int x| -> x * 2;
+  check(doubler(21) == 42, "function type lambda");
+  val int piped = 21 |> doubler;
+  check(piped == 42, "pipe |>");
+  val int piped2 = 7 pipe doubler;
+  check(piped2 == 14, "pipe keyword");
+  val int ternary = xs.size > 0 ? 1 : 0;
+  check(ternary == 1, "ternary");
+  val Option<int> maybe = Some(5);
+  val Option<int> missing = None;
+  val int? maybe2 = 5;
+  check(maybe.is_some() && !missing.is_some() && maybe2 == 5, "Option Some/None");
+  val Result<int, Error> ok = Ok(3);
+  check(ok.is_ok(), "Result Ok");
+  val int unwrapped = xs.get(0)!;
+  check(unwrapped == 1, "postfix !");
+  val Option<int> via_q = xs.get(0)?;
+  check(via_q.is_some(), "postfix ?");
+  check(!xs.is_empty(), "is_empty");
+  val Array<int> evens = xs.filter(|int x| -> x % 2 == 0).collect();
+  check(evens.size == 1, "filter/collect");
+  val Array<int> mapped = xs.map(|int x| -> x + 1).collect();
+  check(mapped.get(0) == 2, "map/collect");
+  val Array<int> part = xs.slice(0, 2);
+  check(part.size == 2, "slice");
+  val Bytes data = Bytes.from_list([65, 66]);
+  check(data.size == 2, "Bytes");
+  val int? nothing = null;
+  check(nothing == null, "null");
+  val string joined = "a" + "b";
+  check(joined == "ab", "string concat");
+  stdio.println("count ${xs.size}");
+  check(xs.get(1) == 2, "index");
+  type Positive = i32 where self > 0;
+  val Positive pos = 1;
+  check(pos == 1, "where refined type");
+  val Pool pool = new Pool();
+  set pool.idle <- 1;
+  check(pool.idle == 1, "state container");
+  val Upstream upstream = new Upstream();
+  set upstream.requests <- 1;
+  check(upstream.requests == 1, "virtual actor");
+  val HttpBackend backend = new HttpBackend();
+  check(backend.healthy() && backend.handle() == 200, "extends/implements/override");
+  let int total = 0;
+  let int i = 0;
+  loop {
+    set i <- i + 1;
+    if i > 3 do break; fi
+    if i == 2 do continue; fi
+    set total <- total + i;
+  }
+  check(total == 4, "loop break continue");
+  let int sum = 0;
+  for j in 0..3 do
+    set sum <- sum + j;
+  done
+  check(sum == 3, "for range 0..n");
+  let int k = 0;
+  while k < 3 do
+    set k <- k + 1;
+  done
+  check(k == 3, "while do/done");
+  let int grade = 0;
+  if xs.size == 0 do
+    set grade <- 0;
+  elif xs.size == 3 do
+    set grade <- 3;
+  else do
+    set grade <- 9;
+  fi
+  check(grade == 3, "elif/else");
+  defer { stdio.println("cleanup"); }
+  let int temp = 1;
+  drop! temp;
+  guard xs.size > 0 { return; }
+  guard maybe is Some { check(true, "guard is Some"); }
+  recover |err, cursor| -> { return 99; };
+  let int caught = 0;
+  try {
+    val int v = parse_int("nope");
+    set caught <- v;
+  } catch err {
+    set caught <- -1;
+  } finally {
+    stdio.println("finally");
+  }
+  check(caught == -1, "try/catch/finally");
+  val Result<int, Error> trapped = trap! parse_int("42");
+  check(trapped.is_ok() && trapped.unwrap() == 42, "trap! caller-side Result");
+  check(fetch(21) == 42, "routine");
+  check(load(1) == 2, "pub susp fnc");
+  check(load2(1) == 3, "pub suspends fnc");
+  check(fetch2(2) == 6, "async routine");
+  val int awaited = await load(4);
+  check(awaited == 5, "await");
+  using await load(1) as scope {
+    check(scope == 2, "using ... as scope");
+  }
+  val Proxy proxy = spawn Proxy();
+  send "GET" to proxy;
+  proxy.send("POST");
+  val Channel<int> ch = Channel.new<int>(1);
+  writech ch, 42;
+  val int from_ch = readch ch;
+  check(from_ch == 42, "Channel writech/readch");
+  val Task<int> work = task { return 1; };
+  val int work_result = await work;
+  check(work_result == 1, "task await");
+  nb select { case writech ch, 1: { } }
+  val borrow int loan = borrow! xs.get(0);
+  check(loan == 1, "borrow!");
+  val int taken = take! xs.get(1);
+  check(taken == 2, "take!");
+  val int shared = share! xs.get(2);
+  check(shared == 3, "share!");
+  val int copied = copy! xs.get(0);
+  check(copied == 1, "copy!");
+  val RingBuffer<int> buf = RingBuffer.new<int>(4);
+  buf.push(1);
+  check(buf.size == 1, "RingBuffer");
+  check(Integer.rem(7, 3) == 1, "Integer.rem");
+  if false do
+    raise! new Error("unreachable");
+  fi
+  if false do
+    panic! new Error("unreachable");
+  fi
+}
+
+pub fnc main(): void {
+  exercise();
+  stdio.println("PASS features");
+}

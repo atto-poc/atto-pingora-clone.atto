@@ -127,7 +127,7 @@ fnc next_upstream_state(int consecutive_failures, int threshold, bool last_faile
 
 // Should the pool accept a new request against an upstream in this state?
 fnc accepts_requests(state UpstreamState) -> bool {
-  match state over on
+  do match<void> state over on
     Healthy -> return true;
     Degraded -> return true;   // degraded still serves; only sheds at Down
     Down -> return false;      // down sheds; a probe task re-checks later

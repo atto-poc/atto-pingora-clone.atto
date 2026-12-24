@@ -37,7 +37,7 @@ define serial actor Proxy receives string emits string as
   on_start(): void { return; }
   on_stop(): void { return; }
   receive(ActorMail<string> mail) -> void {
-    self.forwarded = self.forwarded + 1;
+    set self.forwarded <- self.forwarded + 1;
   }
 end
 
@@ -46,7 +46,7 @@ define persistent actor CacheActor as
     mut int entries = 0;
   }
   receive(ActorMail<int> mail) -> void {
-    self.entries = self.entries + mail.value;
+    set self.entries <- self.entries + mail.value;
   }
 end
 
@@ -55,7 +55,7 @@ define durable actor StoreActor as
     mut int stored = 0;
   }
   receive(ActorMail<int> mail) -> void {
-    self.stored = self.stored + mail.value;
+    set self.stored <- self.stored + mail.value;
   }
 end
 
@@ -102,19 +102,19 @@ async routine fetch2(int id): int { return id * 3; }
 fnc exercise(): void {
   val Route r = Route(host = "example", port = 80);
   check(r.port == 80, "record literal");
-  match Method.Get over
+  do match<void> Method.Get over
     on Method.Get -> { check(true, "get arm"); }
     on Method.Post -> { check(false, "post arm"); }
   end
-  match 2 {
-    1 -> stdio.println("one");
-    _ -> stdio.println("other");
-  }
+  do match<void> 2 over
+    on 1 -> { stdio.println("one"); }
+    on _ -> { stdio.println("other"); }
+  end
   val Port p = 80;
   check(p == 80 && DEFAULT_PORT == 80, "alias and define const");
   const int limit = 10;
   const mut int counter = 0;
-  counter = counter + 1;
+  set counter <- counter + 1;
   check(limit == 10 && counter == 1, "const local and const mut");
   val Wrap<int> wrap = Wrap<int>.make(11);
   check(wrap.get() == 11, "generic class static make");
@@ -181,39 +181,39 @@ fnc exercise(): void {
   val Positive pos = 1;
   check(pos == 1, "where refined type");
   val Pool pool = new Pool();
-  pool.idle = 1;
+  set pool.idle <- 1;
   check(pool.idle == 1, "state container");
   val Upstream upstream = new Upstream();
-  upstream.requests = 1;
+  set upstream.requests <- 1;
   check(upstream.requests == 1, "virtual actor");
   val HttpBackend backend = new HttpBackend();
   check(backend.healthy() && backend.handle() == 200, "extends/implements/override");
   let int total = 0;
   let int i = 0;
   loop {
-    i = i + 1;
+    set i <- i + 1;
     if i > 3 do break; fi
     if i == 2 do continue; fi
-    total = total + i;
+    set total <- total + i;
   }
   check(total == 4, "loop break continue");
   let int sum = 0;
   for j in 0..3 do
-    sum = sum + j;
+    set sum <- sum + j;
   done
   check(sum == 3, "for range 0..n");
   let int k = 0;
   while k < 3 do
-    k = k + 1;
+    set k <- k + 1;
   done
   check(k == 3, "while do/done");
   let int grade = 0;
   if xs.size == 0 do
-    grade = 0;
+    set grade <- 0;
   elif xs.size == 3 do
-    grade = 3;
+    set grade <- 3;
   else do
-    grade = 9;
+    set grade <- 9;
   fi
   check(grade == 3, "elif/else");
   defer { stdio.println("cleanup"); }
@@ -225,9 +225,9 @@ fnc exercise(): void {
   let int caught = 0;
   try {
     val int v = parse_int("nope");
-    caught = v;
+    set caught <- v;
   } catch err {
-    caught = -1;
+    set caught <- -1;
   } finally {
     stdio.println("finally");
   }

@@ -1,7 +1,9 @@
+// Modernized to AttoLang canonical grammar (atto-spec 2026-12-22) + playground idioms.
+// Target: eventually compile+run; not yet compiler-verified.
 // Loopback-only v0 transport adapter. HTTP framing stays with the runtime.
 // No caller-controlled authority, credentials, redirects, retries or cache.
 define actor ProxyWorker as
-  receive(ActorMail<String> mail): void {
+  receive(ActorMail<string> mail): void {
     val request = http.claim(mail.value);
     try {
       if request.method != "GET" do
@@ -49,7 +51,7 @@ define actor ProxyWorker as
           return;
         fi
         // Select only fixed literals; no implicit ownership transfer from a header.
-        val String content_type = (media_types.size == 1 && media_types[0] == "text/plain")
+        val string content_type = (media_types.size == 1 && media_types[0] == "text/plain")
           ? "text/plain" : ((media_types.size == 1 && media_types[0] == "text/plain; charset=utf-8")
           ? "text/plain; charset=utf-8" : "application/octet-stream");
         request.set_header("Cache-Control", "no-store");
@@ -65,7 +67,7 @@ define actor ProxyWorker as
           // before committing downstream status. The current chunked runtime
           // cannot guarantee a client-visible failure after a committed abort.
           // Restore streaming only with verified incomplete-response framing.
-          let mut Array<int> buffered = new Array<int>();
+          let mut Array<int> buffered = [];
           let int remaining = 1048576;
           loop {
             val chunk = await body.read_chunk(8192);
@@ -76,12 +78,12 @@ define actor ProxyWorker as
               await request.respond(502, "text/plain", "origin response exceeds quota");
               return;
             fi
-            set remaining -= chunk.size;
+            remaining = remaining - chunk.size;
             let int index = 0;
             loop {
               if index >= chunk.size do break; fi
               buffered.add(chunk[index]);
-              set index += 1;
+              index = index + 1;
             }
           }
           await body.close();
@@ -104,7 +106,7 @@ define actor ProxyWorker as
   }
 end
 
-pub susp fnc main(): void {
+pub suspends fnc main(): void {
   val server = http.listen("127.0.0.1", 18080, 16, 1048576, 10000);
   val handler = http.handler("ProxyWorker").pooled(8);
   stdio.println(server.port);

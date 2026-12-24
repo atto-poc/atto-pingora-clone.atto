@@ -1,0 +1,28 @@
+// Design fixture, not a compiler claim.
+// Gap-fill coverage: static-dispatch-overload (spec 27-aot-overloads).
+// Extends the ProxyWorker actor in the same dialect. The call plan is picked
+// by arity/type at build time under sealed closed-world AOT — no runtime
+// dispatch key, no reflection fallback; an ambiguous overload is a
+// compile-time error.
+
+overload respond_text(string body): int {
+  return body.size;
+}
+
+overload respond_status(int status): int {
+  if status >= 500 do
+    return -1;
+  fi
+  return status;
+}
+
+overload respond_bytes(int len, int chunk): int {
+  return len + chunk;
+}
+
+pub fnc gap_fill(): int {
+  val int a = respond_text("hello");
+  val int b = respond_status(200);
+  val int c = respond_bytes(1024, 1);
+  return a + b + c;
+}

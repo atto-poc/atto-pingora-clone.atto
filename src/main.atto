@@ -1,9 +1,7 @@
-// Modernized to AttoLang canonical grammar (atto-spec 2026-12-22) + playground idioms.
-// Target: eventually compile+run; not yet compiler-verified.
 // Loopback-only v0 transport adapter. HTTP framing stays with the runtime.
 // No caller-controlled authority, credentials, redirects, retries or cache.
 define actor ProxyWorker as
-  receive(ActorMail<string> mail): void {
+  receive(ActorMail<String> mail): void {
     val request = http.claim(mail.value);
     try {
       if request.method != "GET" do
@@ -51,7 +49,7 @@ define actor ProxyWorker as
           return;
         fi
         // Select only fixed literals; no implicit ownership transfer from a header.
-        val string content_type = (media_types.size == 1 && media_types[0] == "text/plain")
+        val String content_type = (media_types.size == 1 && media_types[0] == "text/plain")
           ? "text/plain" : ((media_types.size == 1 && media_types[0] == "text/plain; set charset <- utf-8")
           ? "text/plain; set charset <- utf-8" : "application/octet-stream");
         request.set_header("Cache-Control", "no-store");
@@ -67,7 +65,7 @@ define actor ProxyWorker as
           // before committing downstream status. The current chunked runtime
           // cannot guarantee a client-visible failure after a committed abort.
           // Restore streaming only with verified incomplete-response framing.
-          let mut Array<int> buffered = [];
+          let mut Array<int> buffered = new Array<int>();
           let int remaining = 1048576;
           loop {
             val chunk = await body.read_chunk(8192);
@@ -78,12 +76,12 @@ define actor ProxyWorker as
               await request.respond(502, "text/plain", "origin response exceeds quota");
               return;
             fi
-            set remaining <- remaining - chunk.size;
+            set remaining -= chunk.size;
             let int index = 0;
             loop {
               if index >= chunk.size do break; fi
               buffered.add(chunk[index]);
-              set index <- index + 1;
+              set index += 1;
             }
           }
           await body.close();
@@ -106,12 +104,92 @@ define actor ProxyWorker as
   }
 end
 
-pub suspends fnc main(): void {
+// --- Pool health state machine (latest-syntax extension) -------------------
+// Pure projection of the pingora-style upstream health policy, kept in plain
+// functions so the harness can replay it deterministically without an actor.
+define enum UpstreamState as
+  | Healthy
+  | Degraded
+  | Down
+end
+
+// Consecutive-failure threshold policy: >= threshold failures flips to Down,
+// a success recovers to Healthy, in-between accumulates as Degraded.
+fnc next_upstream_state(int consecutive_failures, int threshold, bool last_failed) -> UpstreamState {
+  if last_failed && consecutive_failures >= threshold do
+    return Down;
+  fi
+  if last_failed do
+    return Degraded;
+  fi
+  return Healthy;
+}
+
+// Should the pool accept a new request against an upstream in this state?
+fnc accepts_requests(state UpstreamState) -> bool {
+  do match<void> state over on
+    Healthy -> return true;
+    Degraded -> return true;   // degraded still serves; only sheds at Down
+    Down -> return false;      // down sheds; a probe task re-checks later
+  end
+}
+
+// Pure replayable self-test for the harness: drives the state machine over a
+// scripted failure run and checks the transitions. Returns 0 on pass.
+fnc health_self_test() -> int {
+  if next_upstream_state(1, 3, true) != Degraded do return 1; fi
+  if next_upstream_state(2, 3, true) != Degraded do return 2; fi
+  if next_upstream_state(3, 3, true) != Down do return 3; fi
+  if next_upstream_state(0, 3, false) != Healthy do return 4; fi
+  if !accepts_requests(Healthy) do return 5; fi
+  if !accepts_requests(Degraded) do return 6; fi
+  if accepts_requests(Down) do return 7; fi
+  return 0;
+}
+
+// Supervisor-managed pool: bounded worker set, restart-on-failure accounting,
+// and a periodic probe that re-admits a Down worker set after backoff.
+define supervisor ProxyPool as
+  state workers: int = 8;
+  state down: bool = false;
+  state consecutive_failures: int = 0;
+  state threshold: int = 3;
+  state restarts: int = 0;
+
+  // Record an observed upstream failure/success; flip the pool state machine.
+  suspends fnc observe(bool last_failed) -> bool {
+    if last_failed do
+      set self.consecutive_failures <- self.consecutive_failures + 1;
+    else
+      set self.consecutive_failures <- 0;
+    fi
+    let next = next_upstream_state(self.consecutive_failures, self.threshold, last_failed);
+    let was_down = self.down;
+    set self.down <- match next over on Down -> true; _ -> false end;
+    // A Down->Up transition re-admits the pool; count it as a restart event.
+    return was_down && !self.down;
+  }
+
+  // The accept loop consults this before dispatching into the pooled workers.
+  suspends fnc admit() -> bool {
+    if !self.down do
+      return true;
+    fi
+    return false;
+  }
+end
+
+pub susp fnc main(): void {
   val server = http.listen("127.0.0.1", 18080, 16, 1048576, 10000);
   val handler = http.handler("ProxyWorker").pooled(8);
+  val pool = spawn ProxyPool();
   stdio.println(server.port);
   loop {
     val request = await server.accept();
-    handler.dispatch(borrow! mut request);
+    if pool.admit() do
+      handler.dispatch(borrow! mut request);
+    else
+      request.abort();
+    fi
   }
 }

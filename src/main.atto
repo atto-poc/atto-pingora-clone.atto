@@ -45,15 +45,15 @@ define actor ProxyWorker as
           return;
         fi
         if media_types.size == 1 && media_types[0] != "text/plain" &&
-          media_types[0] != "text/plain; charset=utf-8" &&
+          media_types[0] != "text/plain; set charset <- utf-8" &&
           media_types[0] != "application/octet-stream" do
           await request.respond(502, "text/plain", "unsupported origin media type");
           return;
         fi
         // Select only fixed literals; no implicit ownership transfer from a header.
         val string content_type = (media_types.size == 1 && media_types[0] == "text/plain")
-          ? "text/plain" : ((media_types.size == 1 && media_types[0] == "text/plain; charset=utf-8")
-          ? "text/plain; charset=utf-8" : "application/octet-stream");
+          ? "text/plain" : ((media_types.size == 1 && media_types[0] == "text/plain; set charset <- utf-8")
+          ? "text/plain; set charset <- utf-8" : "application/octet-stream");
         request.set_header("Cache-Control", "no-store");
         request.set_header("X-Content-Type-Options", "nosniff");
         if status == 204 do
@@ -78,12 +78,12 @@ define actor ProxyWorker as
               await request.respond(502, "text/plain", "origin response exceeds quota");
               return;
             fi
-            remaining = remaining - chunk.size;
+            set remaining <- remaining - chunk.size;
             let int index = 0;
             loop {
               if index >= chunk.size do break; fi
               buffered.add(chunk[index]);
-              index = index + 1;
+              set index <- index + 1;
             }
           }
           await body.close();

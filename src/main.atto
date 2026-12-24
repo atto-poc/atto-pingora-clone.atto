@@ -6,7 +6,7 @@ define actor ProxyWorker as
   receive(ActorMail<string> mail): void {
     val request = http.claim(mail.value);
     try {
-      if request.method != "GET" then
+      if request.method != "GET" do
         request.set_header("Allow", "GET");
         await request.respond(405, "text/plain", "method not supported");
         return;
@@ -26,7 +26,7 @@ define actor ProxyWorker as
         return;
       fi
       val inbound = await request.read_chunk(1);
-      if inbound.size != 0 then
+      if inbound.size != 0 do
         await request.respond(400, "text/plain", "body not supported");
         return;
       fi
@@ -40,7 +40,7 @@ define actor ProxyWorker as
         val encodings = response.header_values("Content-Encoding");
         val bool supported_status = status == 200 || status == 204 || status == 400 ||
           status == 404 || status == 410 || status == 500 || status == 503;
-        if !supported_status || encodings.size != 0 || media_types.size > 1 then
+        if !supported_status || encodings.size != 0 || media_types.size > 1 do
           await request.respond(502, "text/plain", "unsupported origin response");
           return;
         fi
@@ -56,7 +56,7 @@ define actor ProxyWorker as
           ? "text/plain; charset=utf-8" : "application/octet-stream");
         request.set_header("Cache-Control", "no-store");
         request.set_header("X-Content-Type-Options", "nosniff");
-        if status == 204 then
+        if status == 204 do
           await response.close();
           await request.respond(204, content_type, "");
           return;
@@ -71,8 +71,8 @@ define actor ProxyWorker as
           let int remaining = 1048576;
           loop {
             val chunk = await body.read_chunk(8192);
-            if chunk.size == 0 then break; fi
-            if chunk.size > 8192 || chunk.size > remaining then
+            if chunk.size == 0 do break; fi
+            if chunk.size > 8192 || chunk.size > remaining do
               await body.close();
               await response.close();
               await request.respond(502, "text/plain", "origin response exceeds quota");
@@ -81,7 +81,7 @@ define actor ProxyWorker as
             remaining = remaining - chunk.size;
             let int index = 0;
             loop {
-              if index >= chunk.size then break; fi
+              if index >= chunk.size do break; fi
               buffered.add(chunk[index]);
               index = index + 1;
             }
@@ -96,7 +96,7 @@ define actor ProxyWorker as
         await response.close();
       }
     } catch (failure) {
-      if request.can_respond then
+      if request.can_respond do
         await request.respond(502, "text/plain", "origin unavailable");
       else
         request.abort();

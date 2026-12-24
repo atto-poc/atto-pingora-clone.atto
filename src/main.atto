@@ -1,10 +1,12 @@
+// Modernized to AttoLang canonical grammar (atto-spec 2026-12-22) + playground idioms.
+// Target: eventually compile+run; not yet compiler-verified.
 // Loopback-only v0 transport adapter. HTTP framing stays with the runtime.
 // No caller-controlled authority, credentials, redirects, retries or cache.
 define actor ProxyWorker as
-  receive(ActorMail<String> mail): void {
+  receive(ActorMail<string> mail): void {
     val request = http.claim(mail.value);
     try {
-      if request.method != "GET" do
+      if request.method != "GET" then
         request.set_header("Allow", "GET");
         await request.respond(405, "text/plain", "method not supported");
         return;
@@ -24,7 +26,7 @@ define actor ProxyWorker as
         return;
       fi
       val inbound = await request.read_chunk(1);
-      if inbound.size != 0 do
+      if inbound.size != 0 then
         await request.respond(400, "text/plain", "body not supported");
         return;
       fi
@@ -38,7 +40,7 @@ define actor ProxyWorker as
         val encodings = response.header_values("Content-Encoding");
         val bool supported_status = status == 200 || status == 204 || status == 400 ||
           status == 404 || status == 410 || status == 500 || status == 503;
-        if !supported_status || encodings.size != 0 || media_types.size > 1 do
+        if !supported_status || encodings.size != 0 || media_types.size > 1 then
           await request.respond(502, "text/plain", "unsupported origin response");
           return;
         fi
@@ -49,12 +51,12 @@ define actor ProxyWorker as
           return;
         fi
         // Select only fixed literals; no implicit ownership transfer from a header.
-        val String content_type = (media_types.size == 1 && media_types[0] == "text/plain")
+        val string content_type = (media_types.size == 1 && media_types[0] == "text/plain")
           ? "text/plain" : ((media_types.size == 1 && media_types[0] == "text/plain; charset=utf-8")
           ? "text/plain; charset=utf-8" : "application/octet-stream");
         request.set_header("Cache-Control", "no-store");
         request.set_header("X-Content-Type-Options", "nosniff");
-        if status == 204 do
+        if status == 204 then
           await response.close();
           await request.respond(204, content_type, "");
           return;
@@ -65,23 +67,23 @@ define actor ProxyWorker as
           // before committing downstream status. The current chunked runtime
           // cannot guarantee a client-visible failure after a committed abort.
           // Restore streaming only with verified incomplete-response framing.
-          let mut Array<int> buffered = new Array<int>();
+          let mut Array<int> buffered = [];
           let int remaining = 1048576;
           loop {
             val chunk = await body.read_chunk(8192);
-            if chunk.size == 0 do break; fi
-            if chunk.size > 8192 || chunk.size > remaining do
+            if chunk.size == 0 then break; fi
+            if chunk.size > 8192 || chunk.size > remaining then
               await body.close();
               await response.close();
               await request.respond(502, "text/plain", "origin response exceeds quota");
               return;
             fi
-            set remaining -= chunk.size;
+            remaining = remaining - chunk.size;
             let int index = 0;
             loop {
-              if index >= chunk.size do break; fi
+              if index >= chunk.size then break; fi
               buffered.add(chunk[index]);
-              set index += 1;
+              index = index + 1;
             }
           }
           await body.close();
@@ -94,7 +96,7 @@ define actor ProxyWorker as
         await response.close();
       }
     } catch (failure) {
-      if request.can_respond do
+      if request.can_respond then
         await request.respond(502, "text/plain", "origin unavailable");
       else
         request.abort();
@@ -104,7 +106,7 @@ define actor ProxyWorker as
   }
 end
 
-pub susp fnc main(): void {
+pub suspends fnc main(): void {
   val server = http.listen("127.0.0.1", 18080, 16, 1048576, 10000);
   val handler = http.handler("ProxyWorker").pooled(8);
   stdio.println(server.port);

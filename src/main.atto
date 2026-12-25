@@ -1,195 +1,219 @@
-// Loopback-only v0 transport adapter. HTTP framing stays with the runtime.
-// No caller-controlled authority, credentials, redirects, retries or cache.
-define actor ProxyWorker as
-  receive(ActorMail<String> mail): void {
+// TIP TARGET SOURCE — atto-spec main @ 79303cef. NOT compiler-verified.
+// The executed v0 lane is guest/v0/main.atto (pinned Java compiler, CI wire
+// test). This file is the same proxy, rewritten against the tip of the spec:
+// identical external behavior (tests/wire.py is the contract), with the policy
+// in pure functions (src/policy.atto), sealed actor state, message-only actor
+// calls and scoped resources instead of nested try/finally.
+//
+// Behavior: loopback listener 127.0.0.1:18080, fixed origin 127.0.0.1:18081,
+// closed route list, bodyless GET only, no inbound header forwarding,
+// fail-closed media/status admission, at most 8192 bytes per pull and 1 MiB of
+// logical response bytes buffered before the downstream status is committed.
+//
+// Constructs: `using await ... as` scoped resources, `with timeout(...)`,
+// `trap!`, telemetry spans, sealed classes matched with `is T as x`,
+// `define supervisor` with handle_state, typed request/reply mail, named actor
+// registration, `spawn ... with { ... }`, `<<` output, `^` returns,
+// pipeline subject patterns, `#![permissions(...)]`.
+
+import http from std.http;
+import stdio from std.io;
+import time from std.time;
+import actors from std.actors;
+import telemetry from std.telemetry;
+import ns text from std.text;
+import policy from +src/policy;
+
+#![permissions(net.listen("127.0.0.1:18080"), net.connect("127.0.0.1:18081"))]
+
+define pub const MAX_PULL: int = 8192;
+define pub const MAX_BUFFERED: int = 1048576;
+
+// --- worker ----------------------------------------------------------------------
+
+define actor ProxyWorker receives String as
+  susp receive(ActorMail<String> mail) -> void {
     val request = http.claim(mail.value);
-    try {
-      if request.method != "GET" do
-        request.set_header("Allow", "GET");
-        await request.respond(405, "text/plain", "method not supported");
-        return;
-      fi
-      // Closed, actor-local allowlist (no implicit file-level callable dependency).
-      val target = request.target;
-      if !(target == "/" || target == "/health" || target == "/blob" ||
-        target == "/missing" || target == "/large" || target == "/redirect" ||
-        target == "/encoding" || target == "/empty" || target == "/no-content" || target == "/chunked-large" || target == "/limit") do
-        await request.respond(404, "text/plain", "route not configured");
-        return;
-      fi
-      // Never forward an inbound request body or framing.
-      if request.header("Transfer-Encoding") != "" ||
-        (request.header("Content-Length") != "" && request.header("Content-Length") != "0") do
-        await request.respond(400, "text/plain", "body not supported");
-        return;
-      fi
-      val inbound = await request.read_chunk(1);
-      if inbound.size != 0 do
-        await request.respond(400, "text/plain", "body not supported");
-        return;
-      fi
-      // Authority is static and route is an exact match against a closed set.
-      val response = await http.request("GET",
-        "http://127.0.0.1:18081" + request.target,
-        [("Accept", "application/octet-stream, text/plain"), ("Accept-Encoding", "identity")]);
-      try {
-        val int status = response.status;
-        val media_types = response.header_values("Content-Type");
-        val encodings = response.header_values("Content-Encoding");
-        val bool supported_status = status == 200 || status == 204 || status == 400 ||
-          status == 404 || status == 410 || status == 500 || status == 503;
-        if !supported_status || encodings.size != 0 || media_types.size > 1 do
-          await request.respond(502, "text/plain", "unsupported origin response");
-          return;
-        fi
-        if media_types.size == 1 && media_types[0] != "text/plain" &&
-          media_types[0] != "text/plain; set charset <- utf-8" &&
-          media_types[0] != "application/octet-stream" do
-          await request.respond(502, "text/plain", "unsupported origin media type");
-          return;
-        fi
-        // Select only fixed literals; no implicit ownership transfer from a header.
-        val String content_type = (media_types.size == 1 && media_types[0] == "text/plain")
-          ? "text/plain" : ((media_types.size == 1 && media_types[0] == "text/plain; set charset <- utf-8")
-          ? "text/plain; set charset <- utf-8" : "application/octet-stream");
-        request.set_header("Cache-Control", "no-store");
-        request.set_header("X-Content-Type-Options", "nosniff");
-        if status == 204 do
-          await response.close();
-          await request.respond(204, content_type, "");
-          return;
-        fi
-        val body = response.take_body();
-        try {
-          // v0 safety profile: buffer at most 1 MiB of logical response bytes
-          // before committing downstream status. The current chunked runtime
-          // cannot guarantee a client-visible failure after a committed abort.
-          // Restore streaming only with verified incomplete-response framing.
-          let mut Array<int> buffered = new Array<int>();
-          let int remaining = 1048576;
-          loop {
-            val chunk = await body.read_chunk(8192);
-            if chunk.size == 0 do break; fi
-            if chunk.size > 8192 || chunk.size > remaining do
-              await body.close();
-              await response.close();
-              await request.respond(502, "text/plain", "origin response exceeds quota");
-              return;
-            fi
-            set remaining -= chunk.size;
-            let int index = 0;
-            loop {
-              if index >= chunk.size do break; fi
-              buffered.add(chunk[index]);
-              set index += 1;
-            }
-          }
-          await body.close();
-          await response.close();
-          await request.respond_bytes(status, content_type, buffered);
-        } finally {
-          await body.close();
+    using telemetry.span("proxy.request") as span {
+      span.set_attribute("http.target", request.target);
+      val outcome = trap! await proxy_one(request, span);
+      do match<void> outcome over
+        on Ok(_) -> {}
+        on Err(failure) -> {
+          span.set_attribute("proxy.failure", failure.message);
+          upstream_health().send(Observe(last_failed: true));
+          if request.can_respond do
+            await request.respond(502, "text/plain", "origin unavailable");
+          else
+            request.abort();
+          fi
         }
-      } finally {
-        await response.close();
+      end
+    }
+  }
+end
+
+susp fnc proxy_one(http.ServerRequest request, telemetry.Span span) -> void {
+  // 1. Request admission (pure policy).
+  val head = policy.RequestHead(
+    method: request.method,
+    target: request.target,
+    transfer_encoding: text.non_empty(request.header("Transfer-Encoding")),
+    content_length: text.non_empty(request.header("Content-Length"))
+  );
+  val path = match<Option<string>> policy.admit_request(head) over
+    is policy.Forward as forward -> Some(forward.path),
+    is policy.Refuse as refuse -> {
+      do match<void> refuse.header over
+        on Some((name, value)) -> { request.set_header(name, value); }
+        on None -> {}
+      end
+      await request.respond(refuse.status, "text/plain", refuse.reason);
+      None
+    }
+  end;
+  guard path.is_some() { return; }
+
+  // A chunked or mis-declared body can still arrive: probe one byte.
+  val inbound = await request.read_chunk(1);
+  guard inbound.size eq 0 {
+    await request.respond(400, "text/plain", "body not supported");
+    return;
+  }
+
+  // 2. Origin exchange. Authority is static; no inbound header is forwarded.
+  with timeout(10s) {
+    using await http.request("GET",
+        "http://${policy.ORIGIN.host}:${policy.ORIGIN.port.value}${path.unwrap()}",
+        [("Accept", "application/octet-stream, text/plain"), ("Accept-Encoding", "identity")]) as response {
+      val admitted = policy.admit_response(policy.OriginHead(
+        status: response.status,
+        content_types: response.header_values("Content-Type"),
+        content_encodings: response.header_values("Content-Encoding")
+      ));
+      upstream_health().send(Observe(last_failed: response.status gte 500));
+      val (status, media) = match<(int, policy.Media)> admitted over
+        on Ok(pair) -> pair,
+        on Err(reason) -> {
+          await request.respond(502, "text/plain", reason);
+          return;
+        }
+      end;
+      for (name, value) in policy.response_headers(media).entries() do
+        request.set_header(name, value);
+      done
+      span.set_attribute("http.status", status);
+
+      if status eq 204 do
+        await request.respond(204, policy.media_header(media), "");
+        return;
+      fi
+
+      // 3. Bounded buffering before committing the downstream status. The
+      // current chunked runtime cannot guarantee a client-visible failure after
+      // a committed abort, so streaming waits for verified abort semantics.
+      using response.take_body() as body {
+        let mut ByteBuffer buffered = ByteBuffer.with_capacity(MAX_PULL);
+        loop {
+          val chunk = await body.read_chunk(MAX_PULL);
+          if chunk.size eq 0 do break; fi
+          guard chunk.size lte MAX_PULL and buffered.size + chunk.size lte MAX_BUFFERED {
+            await request.respond(502, "text/plain", "origin response exceeds quota");
+            return;
+          }
+          buffered.extend(chunk);
+        }
+        await request.respond_bytes(status, policy.media_header(media), buffered.freeze());
       }
-    } catch (failure) {
-      if request.can_respond do
-        await request.respond(502, "text/plain", "origin unavailable");
+    }
+  }
+}
+
+// --- upstream health -------------------------------------------------------------------
+// Supervisor-managed health state machine. Workers SEND observations; the
+// accept loop REQUESTS admission. No synchronous method call ever crosses the
+// actor boundary (the old `pool.admit()` is now a compile error, S-57).
+
+define pub struct Observe as
+  bool last_failed;
+end
+
+define pub class Admit implements actors.UnaryRequest<bool> as end
+
+define pub supervisor UpstreamHealth receives Observe | Admit as
+  state {
+    let int consecutive_failures: 0;
+    let int threshold: 3;
+    let policy.UpstreamState upstream: policy.UpstreamState.Healthy;
+    let int readmissions: 0;
+  }
+
+  susp on_start() -> void {
+    await self.spawn_actor(Prober(), restart: #transient);
+  }
+
+  receive(ActorMail<Observe | Admit> mail) -> void using state.read, state.write {
+    do match<void> mail.value over
+      is Observe as observation -> {
+        self.handle_state(critical-write |mut s| -> {
+          s.consecutive_failures = if observation.last_failed then s.consecutive_failures + 1 else 0 fi;
+          val next = policy.next_upstream_state(s.consecutive_failures, s.threshold, observation.last_failed);
+          // A Down -> serving transition re-admits the upstream; count it.
+          if s.upstream eq policy.UpstreamState.Down and next neq policy.UpstreamState.Down do
+            s.readmissions += 1;
+          fi
+          s.upstream = next;
+        });
+      }
+      is Admit as _ -> {
+        mail.respond_with(self.handle_state(critical-read |s| -> policy.accepts_requests(s.upstream))).or_throw();
+      }
+    end
+  }
+end
+
+// Probes /health and reports back, backing off while it keeps failing, so a
+// Down upstream is re-admitted without waiting for client traffic.
+define actor Prober as
+  susp on_start() -> void {
+    let mut backoff = 250ms;
+    loop {
+      await time.sleep(backoff);
+      val probe = trap! await http.request("GET",
+        "http://${policy.ORIGIN.host}:${policy.ORIGIN.port.value}/health", []);
+      val failed = probe |> match |p| over
+        on Ok(response) -> response.status gte 500,
+        on Err() -> true
+      end;
+      actors.parent().send(Observe(last_failed: failed));
+      set backoff <- if failed then (backoff * 2).min(8s) else 2s fi;
+    }
+  }
+end
+
+fnc upstream_health() -> ActorRef<UpstreamHealth> {
+  ^ actors.named<UpstreamHealth>("upstream-health");
+}
+
+// --- entry point ----------------------------------------------------------------------------
+
+pub susp fnc main() -> void {
+  val health = await spawn UpstreamHealth() with {
+    init { }
+    resources { mailbox_capacity = 1024; }
+  };
+  actors.register("upstream-health", health);
+  using await http.listen(policy.LISTEN.host, policy.LISTEN.port.value,
+      backlog = 16, max_body = MAX_BUFFERED, timeout_ms = 10000) as server {
+    val handler = http.handler<ProxyWorker>().pooled(8);
+    stdio.out << server.port.to_string();
+    loop {
+      val request = await server.accept();
+      if await health.request(Admit()) do
+        handler.dispatch(borrow! mut request);
       else
         request.abort();
       fi
     }
-    return;
-  }
-end
-
-// --- Pool health state machine (latest-syntax extension) -------------------
-// Pure projection of the pingora-style upstream health policy, kept in plain
-// functions so the harness can replay it deterministically without an actor.
-define enum UpstreamState as
-  | Healthy
-  | Degraded
-  | Down
-end
-
-// Consecutive-failure threshold policy: >= threshold failures flips to Down,
-// a success recovers to Healthy, in-between accumulates as Degraded.
-fnc next_upstream_state(int consecutive_failures, int threshold, bool last_failed) -> UpstreamState {
-  if last_failed && consecutive_failures >= threshold do
-    return Down;
-  fi
-  if last_failed do
-    return Degraded;
-  fi
-  return Healthy;
-}
-
-// Should the pool accept a new request against an upstream in this state?
-fnc accepts_requests(state UpstreamState) -> bool {
-  do match<void> state over on
-    Healthy -> return true;
-    Degraded -> return true;   // degraded still serves; only sheds at Down
-    Down -> return false;      // down sheds; a probe task re-checks later
-  end
-}
-
-// Pure replayable self-test for the harness: drives the state machine over a
-// scripted failure run and checks the transitions. Returns 0 on pass.
-fnc health_self_test() -> int {
-  if next_upstream_state(1, 3, true) != Degraded do return 1; fi
-  if next_upstream_state(2, 3, true) != Degraded do return 2; fi
-  if next_upstream_state(3, 3, true) != Down do return 3; fi
-  if next_upstream_state(0, 3, false) != Healthy do return 4; fi
-  if !accepts_requests(Healthy) do return 5; fi
-  if !accepts_requests(Degraded) do return 6; fi
-  if accepts_requests(Down) do return 7; fi
-  return 0;
-}
-
-// Supervisor-managed pool: bounded worker set, restart-on-failure accounting,
-// and a periodic probe that re-admits a Down worker set after backoff.
-define supervisor ProxyPool as
-  state workers: int = 8;
-  state down: bool = false;
-  state consecutive_failures: int = 0;
-  state threshold: int = 3;
-  state restarts: int = 0;
-
-  // Record an observed upstream failure/success; flip the pool state machine.
-  suspends fnc observe(bool last_failed) -> bool {
-    if last_failed do
-      set self.consecutive_failures <- self.consecutive_failures + 1;
-    else
-      set self.consecutive_failures <- 0;
-    fi
-    let next = next_upstream_state(self.consecutive_failures, self.threshold, last_failed);
-    let was_down = self.down;
-    set self.down <- match next over on Down -> true; _ -> false end;
-    // A Down->Up transition re-admits the pool; count it as a restart event.
-    return was_down && !self.down;
-  }
-
-  // The accept loop consults this before dispatching into the pooled workers.
-  suspends fnc admit() -> bool {
-    if !self.down do
-      return true;
-    fi
-    return false;
-  }
-end
-
-pub susp fnc main(): void {
-  val server = http.listen("127.0.0.1", 18080, 16, 1048576, 10000);
-  val handler = http.handler("ProxyWorker").pooled(8);
-  val pool = spawn ProxyPool();
-  stdio.println(server.port);
-  loop {
-    val request = await server.accept();
-    if pool.admit() do
-      handler.dispatch(borrow! mut request);
-    else
-      request.abort();
-    fi
   }
 }

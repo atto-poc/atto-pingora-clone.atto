@@ -1,0 +1,294 @@
+// TIP TARGET SOURCE — atto-spec main @ 79303cef. NOT compiler-verified.
+// Pure, replayable proxy policy: closed routes, request admission, origin
+// response admission, upstream health, connection reuse and expiry.
+// Everything here is a total function of its inputs, so the harness can
+// replay it deterministically without sockets, timers or actors.
+//
+// Mirrors (and must agree with) the executed JS references:
+//   reference/reuse-policy.mjs  -> reusable(...)
+//   reference/expiry-policy.mjs -> expiry_decision(...)
+//
+// Constructs: Map literals with `=>` (language/inline-collection-literals-v1.md),
+// pattern enums with full-domain coverage (language/pattern-enums-v1.md), typed
+// match/switch arms (language/typed-match-switch-arms-v1.md), regex bang
+// patterns (language/regex-bang-patterns-v1.md), sealed classes with `permits`
+// (language/sealed-class-hierarchies-v1.md), newtypes with bounds, `with`
+// copy-update, `seq` blocks and `^` (language/return-shorthand-and-sequences-v1.md),
+// design-by-contract `requires/ensures`.
+
+import ns text from std.text;
+
+// --- closed route table ------------------------------------------------------------
+// Authority is static; the route is an exact match against a closed set. No
+// caller-selected upstream, ever.
+
+define pub newtype Port(i64)
+  where value gte 1 and value lte 65535;
+end
+
+define pub struct Origin as
+  string host;
+  Port port;
+end
+
+define pub const ORIGIN: Origin = Origin(host: "127.0.0.1", port: Port(18081));
+define pub const LISTEN: Origin = Origin(host: "127.0.0.1", port: Port(18080));
+
+define pub enum RouteKind as
+  Static
+  Health
+  Blob
+end
+
+define pub const ROUTES: Map<string, RouteKind> = {
+  "/" => RouteKind.Static,
+  "/health" => RouteKind.Health,
+  "/blob" => RouteKind.Blob,
+  "/missing" => RouteKind.Static,
+  "/large" => RouteKind.Blob,
+  "/redirect" => RouteKind.Static,
+  "/encoding" => RouteKind.Static,
+  "/empty" => RouteKind.Static,
+  "/no-content" => RouteKind.Static,
+  "/chunked-large" => RouteKind.Blob,
+  "/limit" => RouteKind.Blob
+};
+
+// A route target is an absolute path of safe characters only; anything else
+// (query, fragment, percent-encoding, dot segments) is rejected before lookup.
+// regex! takes a validated Regex value; constant sources compile at build time
+// and match the FULL string by default, so no anchors.
+define pub const SAFE_PATH_RE: Regex = Regex.compile("/[A-Za-z0-9_-]*");
+define pub const SAFE_PATH: Pattern = regex! SAFE_PATH_RE;
+
+// --- request admission ----------------------------------------------------------------
+
+define pub struct RequestHead as
+  string method;
+  string target;
+  Option<string> transfer_encoding;
+  Option<string> content_length;
+end
+
+// Sealed hierarchy: the compiler knows these are the ONLY verdicts, so a match
+// over Verdict is exhaustive without a wildcard.
+define pub sealed class Verdict permits Forward, Refuse as end
+
+define pub final class Forward extends Verdict as
+  pub final string path;
+  pub final RouteKind kind;
+  constructor(string path, RouteKind kind) {
+    self.path = path;
+    self.kind = kind;
+  }
+end
+
+define pub final class Refuse extends Verdict as
+  pub final int status;
+  pub final string reason;
+  pub final Option<(string, string)> header;
+  constructor(int status, string reason) {
+    self(status, reason, None);
+  }
+  // Constructor overload by arity (spec/27 §1): 2-ary and 3-ary forms.
+  constructor(int status, string reason, Option<(string, string)> header) {
+    self.status = status;
+    self.reason = reason;
+    self.header = header;
+  }
+end
+
+pub fnc admit_request(RequestHead head) -> Verdict {
+  return seq
+    // Never forward an inbound request body or its framing.
+    let has_body = head.transfer_encoding.is_some()
+      or head.content_length.map(|v| -> v neq "0").unwrap_or(false),
+    switch<Verdict> head over
+      case {method: m} when m neq "GET" -> new Refuse(405, "method not supported", Some(("Allow", "GET"))),
+      case _ when has_body -> new Refuse(400, "body not supported"),
+      case {target: t} -> match<Verdict> t over
+        // A Pattern-typed arm is written bare, without `on`
+        // (language/first-class-pattern-values-v1.md amendment).
+        SAFE_PATH -> match<Verdict> ROUTES.get(t) over
+          on Some(kind) -> new Forward(t, kind),
+          on None -> new Refuse(404, "route not configured")
+        end,
+        on _ -> new Refuse(404, "route not configured")
+      end
+    end;
+}
+
+// --- origin response admission ------------------------------------------------------------
+
+// Pattern enum over the status domain; members are disjoint and total.
+define pub enum StatusClass as
+  Informational -> on 100..=199
+  Final -> on 200..=599
+  OutOfRange -> on _
+end
+
+// Only these finals are forwarded; every other status is refused as 502.
+define pub const ADMITTED_FINALS: Set<int> = Set.of(200, 204, 400, 404, 410, 500, 503);
+
+define pub enum Media as
+  TextPlain
+  TextPlainUtf8
+  OctetStream
+end
+
+pub fnc media_of(List<string> content_types) -> Result<Media, string> {
+  ^ match<Result<Media, string>> content_types over
+    on [] -> Ok(Media.OctetStream),
+    on ["text/plain"] -> Ok(Media.TextPlain),
+    on ["text/plain; charset=utf-8"] -> Ok(Media.TextPlainUtf8),
+    on ["application/octet-stream"] -> Ok(Media.OctetStream),
+    on [_] -> Err("unsupported origin media type"),
+    on [_, _ | _] -> Err("unsupported origin response")      // more than one Content-Type
+  end;
+}
+
+// Select ONLY fixed literals; no ownership transfer from an origin header.
+pub fnc media_header(Media media) -> string {
+  ^ match<string> media over
+    on Media.TextPlain -> "text/plain",
+    on Media.TextPlainUtf8 -> "text/plain; charset=utf-8",
+    on Media.OctetStream -> "application/octet-stream"
+  end;
+}
+
+define pub struct OriginHead as
+  int status;
+  List<string> content_types;
+  List<string> content_encodings;
+end
+
+pub fnc admit_response(OriginHead head) -> Result<(int, Media), string> {
+  guard head.content_encodings.is_empty() {
+    return Err("unsupported origin response");
+  }
+  val media = media_of(head.content_types)?;
+  ^ match<Result<(int, Media), string>> head.status over
+    on StatusClass.Final when ADMITTED_FINALS.contains(head.status) -> Ok((head.status, media)),
+    on StatusClass.Final -> Err("unsupported origin response"),
+    on StatusClass.Informational -> Err("unsupported origin response"),
+    on StatusClass.OutOfRange -> Err("unsupported origin response")
+  end;
+}
+
+// Every downstream response carries the same hardening headers; per-response
+// additions are copy-updates of the immutable baseline.
+define pub const BASE_HEADERS: Record = {|
+  "Cache-Control" = "no-store",
+  "X-Content-Type-Options" = "nosniff"
+|};
+
+pub fnc response_headers(Media media) -> Record {
+  ^ BASE_HEADERS with {"Content-Type": media_header(media)};
+}
+
+// --- upstream health --------------------------------------------------------------------
+// Consecutive-failure threshold: >= threshold failures is Down, a success is
+// Healthy, anything between is Degraded. (Fixes the old `state UpstreamState`
+// parameter, which used a keyword as the name and put the type second.)
+
+define pub enum UpstreamState as
+  Healthy
+  Degraded
+  Down
+end
+
+pub fnc next_upstream_state(int consecutive_failures, int threshold, bool last_failed) -> UpstreamState
+  requires consecutive_failures gte 0 and threshold gte 1;
+::
+  ^ switch<UpstreamState> (last_failed, consecutive_failures gte threshold) over
+    case (false, _) -> UpstreamState.Healthy,
+    case (true, true) -> UpstreamState.Down,
+    case (true, false) -> UpstreamState.Degraded
+  end;
+end
+
+pub fnc accepts_requests(UpstreamState upstream) -> bool {
+  ^ match<bool> upstream over
+    on UpstreamState.Healthy -> true,
+    on UpstreamState.Degraded -> true,   // degraded still serves; only Down sheds
+    on UpstreamState.Down -> false
+  end;
+}
+
+// --- connection reuse (reference/reuse-policy.mjs) -----------------------------------------
+
+define pub struct ReleaseObservation as
+  bool framing_complete;
+  bool body_drained;
+  bool read_retired;
+  bool write_retired;
+  bool transport_healthy;
+  bool same_origin_identity;
+  bool deadline_live;
+  bool keep_alive_allowed;
+end
+
+// Unknown is not true: every observation must be explicitly true.
+pub fnc reusable(Option<ReleaseObservation> observation) -> bool {
+  ^ match<bool> observation over
+    on Some({framing_complete: true, body_drained: true, read_retired: true, write_retired: true,
+             transport_healthy: true, same_origin_identity: true, deadline_live: true,
+             keep_alive_allowed: true}) -> true,
+    on _ -> false
+  end;
+}
+
+// --- expiry (reference/expiry-policy.mjs) --------------------------------------------------
+
+define pub enum Expiry as
+  Live
+  Age
+  Idle
+  Invalid
+end
+
+// Monotonic nonnegative ticks in one clock domain. Compare elapsed differences,
+// never absolute deadline sums (no overflow). Equality expires; age wins ties.
+pub fnc expiry_decision(i64 now, i64 opened, i64 last_idle, i64 age_limit, i64 idle_limit) -> Expiry {
+  guard now gte 0 and opened gte 0 and last_idle gte 0 and age_limit gt 0 and idle_limit gt 0
+    and opened lte last_idle and last_idle lte now {
+    return Expiry.Invalid;
+  }
+  ^ if now - opened gte age_limit then Expiry.Age
+    else if now - last_idle gte idle_limit then Expiry.Idle
+    else Expiry.Live fi fi;
+}
+
+// --- self test ----------------------------------------------------------------------------
+
+pub fnc policy_self_test() -> int {
+  val all_true = ReleaseObservation(
+    framing_complete: true, body_drained: true, read_retired: true, write_retired: true,
+    transport_healthy: true, same_origin_identity: true, deadline_live: true, keep_alive_allowed: true
+  );
+  val checks: List<(bool, int)> = [
+    (next_upstream_state(1, 3, true) eq UpstreamState.Degraded, 1),
+    (next_upstream_state(3, 3, true) eq UpstreamState.Down, 2),
+    (next_upstream_state(0, 3, false) eq UpstreamState.Healthy, 3),
+    (!accepts_requests(UpstreamState.Down), 4),
+    (reusable(Some(all_true)), 5),
+    (!reusable(Some(all_true with {body_drained: false})), 6),
+    (!reusable(None), 7),
+    (expiry_decision(10, 0, 5, 10, 100) eq Expiry.Age, 8),
+    (expiry_decision(10, 0, 5, 100, 5) eq Expiry.Idle, 9),
+    (expiry_decision(10, 0, 5, 100, 100) eq Expiry.Live, 10),
+    (expiry_decision(10, 6, 5, 100, 100) eq Expiry.Invalid, 11),
+    (expiry_decision(10, 0, 0, 0, 100) eq Expiry.Invalid, 12),
+    (admit_response(OriginHead(status: 302, content_types: [], content_encodings: [])).is_err(), 13),
+    (admit_response(OriginHead(status: 204, content_types: [], content_encodings: [])).is_ok(), 14),
+    (admit_response(OriginHead(status: 200, content_types: ["text/html"], content_encodings: [])).is_err(), 15),
+    (media_of(["text/plain; charset=utf-8"]).unwrap() eq Media.TextPlainUtf8, 16)
+  ];
+  for (ok, code) in checks do
+    unless ok { ^ code; }
+  done
+  ^ match<int> admit_request(RequestHead(method: "GET", target: "/../etc", transfer_encoding: None, content_length: None)) over
+    is Refuse as r when r.status eq 404 -> 0,
+    on _ -> 17
+  end;
+}

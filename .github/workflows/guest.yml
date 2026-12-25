@@ -38,6 +38,6 @@ jobs:
       - name: Compile and exercise actual guest over HTTP
         run: |
           set -euo pipefail
-          git hash-object src/main.atto
-          bash scripts/compiler.sh --check --platform=server src/main.atto
-          python3 tests/wire.py bash scripts/compiler.sh --platform=server --allow-net=127.0.0.1:18080,127.0.0.1:18081 src/main.atto
+          git hash-object guest/v0/main.atto
+          bash scripts/compiler.sh --check --platform=server guest/v0/main.atto
+          python3 tests/wire.py bash scripts/compiler.sh --platform=server --allow-net=127.0.0.1:18080,127.0.0.1:18081 guest/v0/main.atto

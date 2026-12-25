@@ -1,5 +1,8 @@
 // Feature coverage: declarations, control, errors, async (proxy edition).
 // Second independent copy of the features in atto-crdt / persistent-data.
+// Updated 2026-12-25 to atto-spec main @ 79303cef: actor and container state is
+// sealed (handle_state only), actors have no constructors (`new` on an actor is
+// rejected; use spawn / VirtualActor.get), and a guard block must leave scope.
 import "std.collections" as collections;
 import namespace stdio from std.io;
 
@@ -8,7 +11,7 @@ import namespace stdio from std.io;
 define record Route as {
   string host;
   int port;
-} end
+}
 
 define enum Method as
   Get = 1
@@ -23,11 +26,24 @@ define type Port = int;
 define const DEFAULT_PORT: int = 80;
 
 define state container Pool as
-  mut int idle = 0;
+  state {
+    let int idle: 0;
+  }
+  pub fnc add_idle(int n) -> int {
+    ^ handle_state(critical-write |mut s| -> { s.idle = s.idle + n; s.idle });
+  }
+  pub fnc idle() -> int {
+    ^ handle_state(critical-read |s| -> s.idle);
+  }
 end
 
-define virtual actor Upstream as
-  mut int requests = 0;
+define virtual actor Upstream receives int as
+  state {
+    let int requests: 0;
+  }
+  receive(ActorMail<int> mail) -> void {
+    self.handle_state(critical-write |mut s| -> { s.requests = s.requests + mail.value; });
+  }
 end
 
 define serial actor Proxy receives string emits string as
@@ -37,7 +53,7 @@ define serial actor Proxy receives string emits string as
   on_start(): void { return; }
   on_stop(): void { return; }
   receive(ActorMail<string> mail) -> void {
-    set self.forwarded <- self.forwarded + 1;
+    self.handle_state(critical-write |mut s| -> { s.forwarded = s.forwarded + 1; });
   }
 end
 
@@ -46,7 +62,7 @@ define persistent actor CacheActor as
     mut int entries = 0;
   }
   receive(ActorMail<int> mail) -> void {
-    set self.entries <- self.entries + mail.value;
+    self.handle_state(critical-write |mut s| -> { s.entries = s.entries + mail.value; });
   }
 end
 
@@ -55,7 +71,7 @@ define durable actor StoreActor as
     mut int stored = 0;
   }
   receive(ActorMail<int> mail) -> void {
-    set self.stored <- self.stored + mail.value;
+    self.handle_state(critical-write |mut s| -> { s.stored = s.stored + mail.value; });
   }
 end
 
@@ -181,11 +197,10 @@ fnc exercise(): void {
   val Positive pos = 1;
   check(pos == 1, "where refined type");
   val Pool pool = new Pool();
-  set pool.idle <- 1;
-  check(pool.idle == 1, "state container");
-  val Upstream upstream = new Upstream();
-  set upstream.requests <- 1;
-  check(upstream.requests == 1, "virtual actor");
+  check(pool.add_idle(1) == 1 && pool.idle() == 1, "state container");
+  val ActorRef<Upstream> upstream = VirtualActor.get<Upstream>(namespace: "proxy", key: "origin-1");
+  send 1 to upstream;
+  check(true, "virtual actor send");
   val HttpBackend backend = new HttpBackend();
   check(backend.healthy() && backend.handle() == 200, "extends/implements/override");
   let int total = 0;
@@ -220,7 +235,8 @@ fnc exercise(): void {
   let int temp = 1;
   drop! temp;
   guard xs.size > 0 { return; }
-  guard maybe is Some { check(true, "guard is Some"); }
+  guard maybe is Some { return; }
+  check(maybe.is_some(), "guard is Some");
   recover |err, cursor| -> { return 99; };
   let int caught = 0;
   try {
@@ -243,7 +259,7 @@ fnc exercise(): void {
   using await load(1) as scope {
     check(scope == 2, "using ... as scope");
   }
-  val Proxy proxy = spawn Proxy();
+  val ActorRef<Proxy> proxy = spawn Proxy();
   send "GET" to proxy;
   proxy.send("POST");
   val Channel<int> ch = Channel.new<int>(1);

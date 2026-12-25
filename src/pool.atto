@@ -1,0 +1,248 @@
+// TIP TARGET SOURCE — atto-spec main @ 79303cef. NOT compiler-verified.
+// Origin connection pool (README milestone 2): exclusive leases, bounded
+// waiters, idle/age expiry, generation-safe retirement and a global connection
+// budget. The decisions come from src/policy.atto (which agrees with the
+// executed reference/*.mjs models); this actor only owns the state.
+//
+// Constructs: resource typestate `Conn<Idle>` / `Conn<Leased>` with `take!`
+// transitions (language/resource-typestate-v1.md); `define serial actor ...
+// receives A | B` (deliberately NOT serial, see below) with sealed handle_state (decisions/2026-12-22-actor-hop-fences);
+// typed request/reply mail; stateful select arm policies `once`, `ready<rl,per,burst>`,
+// `when<any>`, `case` (language/select-arm-policies-v1.md); immediate channel
+// probes `try_send` -> Accepted/Full/Closed (spec/27-channel-immediate-probes.md);
+// scoped `with timeout(...)`; `do nb task`; TaskFuture control
+// (language/task-future-control-v1.md); field-sensitive borrows.
+
+import actors from std.actors;
+import net from std.net;
+import time from std.time;
+import policy from +src/policy;
+
+define pub const MAX_CONNECTIONS: int = 8;
+define pub const MAX_WAITERS: int = 32;
+define pub const AGE_LIMIT_TICKS: i64 = 60000;     // monotonic ms
+define pub const IDLE_LIMIT_TICKS: i64 = 5000;
+
+// --- typestate ---------------------------------------------------------------------
+
+define pub struct Idle as end
+define pub struct Leased as end
+
+define pub newtype Generation(u64);
+
+define pub final class Conn<State> as
+  pub final u64 id;
+  pub final Generation generation;      // pool generation the conn was opened in
+  pub final i64 opened_at;              // never reset by reuse
+  pub final i64 idle_since;
+  private net.TcpStream stream;
+
+  private constructor(u64 id, Generation generation, i64 opened_at, take! net.TcpStream stream) {
+    self.id = id;
+    self.generation = generation;
+    self.opened_at = opened_at;
+    self.idle_since = opened_at;
+    self.stream = take! stream;
+  }
+end
+
+// A lease is the only way to touch a leased connection's socket.
+define pub final class Lease as
+  pub final u64 conn_id;
+  pub final Generation generation;
+  private Conn<Leased> conn;
+  constructor(take! Conn<Leased> conn) {
+    self.conn_id = conn.id;
+    self.generation = conn.generation;
+    self.conn = take! conn;
+  }
+  pub fnc stream() -> borrow! mut net.TcpStream { ^ borrow! mut self.conn.stream; }
+end
+
+// --- messages ----------------------------------------------------------------------------
+
+define pub class Checkout implements actors.UnaryRequest<Result<Lease, PoolError>> as
+  const Duration wait_at_most;
+end
+
+define pub class Release implements actors.UnaryRequest<ReleaseOutcome> as
+  const Lease lease;
+  const Option<policy.ReleaseObservation> observation;
+end
+
+define pub class Retire implements actors.UnaryRequest<int> as
+  const string reason;       // bumps the generation: every outstanding conn retires on return
+end
+
+define pub enum PoolError as
+  Exhausted
+  WaitTimedOut
+  ShuttingDown
+  ConnectFailed(string)
+end
+
+define pub enum ReleaseOutcome as
+  Reused
+  Retired(policy.Expiry)
+  RetiredUnclean
+  StaleGeneration
+end
+
+// --- the pool -------------------------------------------------------------------------------
+
+// NOT `serial`: a serial actor admits one live receive across suspension, so a
+// Checkout parked waiting for a release would block the very Release mail that
+// wakes it — a deadlock. An ordinary actor admits bounded reentrant receives;
+// every state touch is still a short, non-suspending critical section, and no
+// state loan crosses an await.
+define pub actor OriginPool receives Checkout | Release | Retire as
+  state {
+    let List<Conn<Idle>> idle: [];
+    let int leased: 0;
+    let int waiting: 0;
+    let u64 next_id: 1;
+    let Generation generation: Generation(1);
+    let bool shutting_down: false;
+  }
+
+  susp receive(ActorMail<Checkout | Release | Retire> mail) -> void using state.read, state.write {
+    do match<void> mail.value over
+      is Checkout as request -> {
+        mail.respond_with(await self.checkout(request.wait_at_most)).or_throw();
+      }
+      is Release as request -> {
+        mail.respond_with(self.release(take! request.lease, request.observation)).or_throw();
+      }
+      is Retire as request -> {
+        mail.respond_with(self.retire_generation()).or_throw();
+      }
+    end
+  }
+
+  private susp fnc checkout(Duration wait_at_most) -> Result<Lease, PoolError> using state.read, state.write {
+    val now = time.monotonic_ms();
+    // 1. Reuse a live idle connection, sampling expiry BEFORE checkout.
+    val reused = self.handle_state(critical-write |mut s| -> {
+      guard !s.shutting_down { return Err(PoolError.ShuttingDown); }
+      loop {
+        val candidate = s.idle.pop();
+        guard candidate.is_some() { break; }
+        val conn = take! candidate.unwrap();
+        val verdict = policy.expiry_decision(now, conn.opened_at, conn.idle_since, AGE_LIMIT_TICKS, IDLE_LIMIT_TICKS);
+        if verdict eq policy.Expiry.Live and conn.generation eq s.generation do
+          s.leased += 1;
+          return Ok(Some(new Lease(conn.transition<Leased>())));
+        fi
+        drop! conn;                     // expired or stale: close, never reuse
+      }
+      Ok(None)
+    })?;
+    if reused.is_some() do ^ Ok(reused.unwrap()); fi
+
+    // 2. Open a new one if the global budget allows.
+    val (may_open, id, generation) = self.handle_state(critical-write |mut s| -> {
+      val total = s.idle.length + s.leased;
+      if total lt MAX_CONNECTIONS do
+        s.leased += 1;              // reserve before the await; released on failure
+        val id = s.next_id;
+        s.next_id += 1;
+        (true, id, s.generation)
+      else
+        (false, 0, s.generation)
+      fi
+    });
+    if may_open do
+      val opened = trap! await net.connect_tcp(policy.ORIGIN.host, policy.ORIGIN.port.value);
+      ^ match<Result<Lease, PoolError>> opened over
+        on Ok(stream) -> Ok(new Lease(new Conn<Leased>(id, generation, time.monotonic_ms(), take! stream))),
+        on Err(error) -> {
+          self.handle_state(critical-write |mut s| -> { s.leased -= 1; });
+          Err(PoolError.ConnectFailed(error.message))
+        }
+      end;
+    fi
+
+    // 3. Bounded wait for a release. Waiters never block a carrier.
+    val admitted = self.handle_state(critical-write |mut s| -> {
+      if s.waiting lt MAX_WAITERS do s.waiting += 1; true else false fi
+    });
+    guard admitted { return Err(PoolError.Exhausted); }
+    defer || -> { self.handle_state(critical-write |mut s| -> { s.waiting -= 1; }); };
+    ^ await self.wait_for_release(wait_at_most);
+  }
+
+  private susp fnc wait_for_release(Duration wait_at_most) -> Result<Lease, PoolError> using state.read, state.write {
+    val released = actors.local_signal<Unit>("pool.released");
+    val shutdown = actors.local_signal<Unit>("pool.shutdown");
+    ^ await select<Result<Lease, PoolError>> {
+      once shutdown >> val _ -> Err(PoolError.ShuttingDown);
+      // A release burst cannot starve the timeout arm: rate-limit admissions.
+      ready<rl=64, per=1s, burst=8> released >> val _ -> await self.checkout(0ms);
+      case time.after(wait_at_most) >> val _ -> Err(PoolError.WaitTimedOut);
+    };
+  }
+
+  private fnc release(take! Lease lease, Option<policy.ReleaseObservation> observation) -> ReleaseOutcome
+    using state.write {
+    val now = time.monotonic_ms();
+    val outcome = self.handle_state(critical-write |mut s| -> {
+      s.leased -= 1;
+      val conn = lease.into_conn();
+      guard conn.generation eq s.generation { drop! conn; return ReleaseOutcome.StaleGeneration; }
+      guard policy.reusable(observation) { drop! conn; return ReleaseOutcome.RetiredUnclean; }
+      val expiry = policy.expiry_decision(now, conn.opened_at, now, AGE_LIMIT_TICKS, IDLE_LIMIT_TICKS);
+      do match<void> expiry over
+        on policy.Expiry.Live -> {
+          s.idle.push(conn.transition<Idle>() with {idle_since: now});
+        }
+        on _ -> { drop! conn; return ReleaseOutcome.Retired(expiry); }
+      end
+      ReleaseOutcome.Reused
+    });
+    // Immediate probe: wake one waiter if any is parked; never registers a waiter.
+    do match<void> actors.local_signal<Unit>("pool.released").try_send(unit) over
+      on Accepted -> {}
+      on Full(_) -> {}       // someone is already being woken
+      on Closed(_) -> {}
+    end
+    ^ outcome;
+  }
+
+  private fnc retire_generation() -> int using state.write {
+    ^ self.handle_state(critical-write |mut s| -> {
+      s.generation = Generation(s.generation.value + 1);
+      val closed = s.idle.length;
+      s.idle = [];                 // drops every idle conn in reverse order
+      closed
+    });
+  }
+
+  susp on_stop() -> void using state.write {
+    self.handle_state(critical-write |mut s| -> {
+      s.shutting_down = true;
+      s.idle = [];
+    });
+    actors.local_signal<Unit>("pool.shutdown").close();
+  }
+end
+
+mtd (self: Lease) into_conn() -> Conn<Leased> { ^ take! self.conn; }
+
+// Scoped lease. Normal and failing bodies release with their observation (a
+// failing body reports none, so the connection retires: unknown != true). On
+// cancellation the Lease is dropped instead; dropping a Lease closes its socket,
+// and the pool's generation fence makes a late Release harmless.
+pub susp fnc with_lease<R>(
+  ActorRef<OriginPool> pool,
+  Duration wait_at_most,
+  susp fnc(borrow! mut Lease) -> (R, Option<policy.ReleaseObservation>) body
+) -> Result<R, PoolError> {
+  let mut lease = (await pool.request(Checkout(:wait_at_most)))?;
+  val outcome = trap! await body(borrow! mut lease);
+  val observation = match<Option<policy.ReleaseObservation>> outcome over
+    on Ok((_, observed)) -> observed,
+    on Err() -> None
+  end;
+  await pool.request(Release(lease: take! lease, :observation));
+  ^ Ok(outcome.or_throw().0);
+}

@@ -1,28 +1,87 @@
-// Design fixture, not a compiler claim.
-// Gap-fill coverage: static-dispatch-overload (spec 27-aot-overloads).
-// Extends the ProxyWorker actor in the same dialect. The call plan is picked
-// by arity/type at build time under sealed closed-world AOT — no runtime
-// dispatch key, no reflection fallback; an ambiguous overload is a
-// compile-time error.
+// TIP TARGET SOURCE — atto-spec main @ 79303cef. NOT compiler-verified.
+// Gap-fill coverage: static-dispatch overloads (spec/27-aot-overloads-nested-and-binary-patterns.md §1).
+//
+// Correction (2026-12-25): the previous version of this file declared
+// `overload respond_text(...)`, `overload respond_status(...)` and
+// `overload respond_bytes(...)`. `overload` is NOT an Atto keyword (it is absent
+// from the canonical keyword list in grammar/grammar.ebnf), and three
+// differently named functions are not an overload set anyway.
+//
+// The ratified model: an overload set is several ordinary `fnc` (or `mtd`, or
+// `constructor`) declarations with the SAME name. Resolution is static and
+// AOT-decidable:
+//   1. partition by source-visible arity;
+//   2. within one arity, ONLY distinct nominal enum declaration identities may
+//      discriminate — `fnc f(int)` next to `fnc f(string)` is a compile error;
+//   3. return type, effects, parameter names and labels never select an overload.
+// Free functions, `mtd` receivers, static methods and constructors are separate
+// declaration namespaces.
 
-overload respond_text(string body): int {
-  return body.size;
+import stdio from std.io;
+import policy from +src/policy;
+
+// --- arity overloads (free functions) ------------------------------------------------
+
+fnc respond(int status) -> int {
+  ^ if status gte 500 then -1 else status fi;
 }
 
-overload respond_status(int status): int {
-  if status >= 500 do
-    return -1;
-  fi
-  return status;
+fnc respond(int status, int body_len) -> int {
+  ^ respond(status) + body_len;
 }
 
-overload respond_bytes(int len, int chunk): int {
-  return len + chunk;
+fnc respond(int status, int body_len, int chunk) -> int {
+  ^ respond(status, body_len) + chunk;
 }
 
-pub fnc gap_fill(): int {
-  val int a = respond_text("hello");
-  val int b = respond_status(200);
-  val int c = respond_bytes(1024, 1);
-  return a + b + c;
+// --- same-arity overloads discriminated by nominal enum identity --------------------------
+// RouteKind and Media are distinct enum declarations, so these two 1-ary
+// overloads are admitted. Swapping either parameter for `int` or `string`
+// would make the pair ambiguous and rejected.
+
+fnc describe(policy.RouteKind kind) -> string {
+  ^ match<string> kind over
+    on policy.RouteKind.Static -> "static",
+    on policy.RouteKind.Health -> "health",
+    on policy.RouteKind.Blob -> "blob"
+  end;
+}
+
+fnc describe(policy.Media media) -> string {
+  ^ policy.media_header(media);
+}
+
+// --- receiver overloads (separate namespace from free functions) -------------------------
+
+define class Budget as
+  int remaining;
+  constructor(int remaining) { self.remaining = remaining; }
+  // Constructor overloads: arity only, never same-arity alternatives.
+  constructor() { self(1048576); }
+end
+
+mtd (mut self: Budget) charge(int bytes) -> bool {
+  guard bytes lte self.remaining { return false; }
+  self.remaining = self.remaining - bytes;
+  ^ true;
+}
+
+mtd (mut self: Budget) charge(int bytes, int chunks) -> bool {
+  ^ self.charge(bytes) and self.charge(chunks * 8);
+}
+
+// --- named arguments never rescue an ambiguous overload -------------------------------------
+// respond(status: 200, body_len: 5) binds to the 2-ary overload because arity
+// selects it; the labels only bind slots inside the already-chosen signature.
+
+pub fnc gap_fill() -> int {
+  val int a = respond(200);
+  val int b = respond(status: 200, body_len: 5);
+  val int c = respond(503, 10, 1);                 // -1 + 10 + 1
+  val string d = describe(policy.RouteKind.Blob);
+  val string e = describe(policy.Media.TextPlainUtf8);
+  let mut budget = new Budget();
+  val bool f = budget.charge(1024, 2);
+  stdio.out << "gap-fill: ${a} ${b} ${c} ${d} ${e} ${f}";
+  ^ if a eq 200 and b eq 205 and c eq 10 and d eq "blob" and f then 0 else 1 fi;
 }

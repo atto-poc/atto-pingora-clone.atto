@@ -37,7 +37,7 @@ define pub final class Conn<State> as
   pub final i64 idle_since;
   private net.TcpStream stream;
 
-  private constructor(u64 id, Generation generation, i64 opened_at, take! net.TcpStream stream) {
+  private constructor(u64 id, Generation generation, i64 opened_at, net.TcpStream stream) {
     self.id = id;
     self.generation = generation;
     self.opened_at = opened_at;
@@ -51,12 +51,12 @@ define pub final class Lease as
   pub final u64 conn_id;
   pub final Generation generation;
   private Conn<Leased> conn;
-  constructor(take! Conn<Leased> conn) {
+  constructor(Conn<Leased> conn) {
     self.conn_id = conn.id;
     self.generation = conn.generation;
     self.conn = take! conn;
   }
-  pub fnc stream() -> borrow! mut net.TcpStream { ^ borrow! mut self.conn.stream; }
+  pub fnc stream() -> mut net.TcpStream { ^ self.conn.stream; }
 end
 
 // --- messages ----------------------------------------------------------------------------
@@ -146,7 +146,7 @@ define pub actor OriginPool receives Checkout | Release | Retire as
         s.leased += 1;              // reserve before the await; released on failure
         val id = s.next_id;
         s.next_id += 1;
-        (true, id, s.generation)
+        ^ (true, id, s.generation)
       else
         (false, 0, s.generation)
       fi
@@ -157,14 +157,18 @@ define pub actor OriginPool receives Checkout | Release | Retire as
         on Ok(stream) -> Ok(new Lease(new Conn<Leased>(id, generation, time.monotonic_ms(), take! stream))),
         on Err(error) -> {
           self.handle_state(critical-write |mut s| -> { s.leased -= 1; });
-          Err(PoolError.ConnectFailed(error.message))
+          ^ Err(PoolError.ConnectFailed(error.message))
         }
       end;
     fi
 
     // 3. Bounded wait for a release. Waiters never block a carrier.
     val admitted = self.handle_state(critical-write |mut s| -> {
-      if s.waiting lt MAX_WAITERS do s.waiting += 1; true else false fi
+      if s.waiting lt MAX_WAITERS do
+        s.waiting += 1;
+        ^ true;
+      fi
+      ^ false;
     });
     guard admitted { return Err(PoolError.Exhausted); }
     defer || -> { self.handle_state(critical-write |mut s| -> { s.waiting -= 1; }); };
@@ -182,7 +186,7 @@ define pub actor OriginPool receives Checkout | Release | Retire as
     };
   }
 
-  private fnc release(take! Lease lease, Option<policy.ReleaseObservation> observation) -> ReleaseOutcome
+  private fnc release(Lease lease, Option<policy.ReleaseObservation> observation) -> ReleaseOutcome
     using state.write {
     val now = time.monotonic_ms();
     val outcome = self.handle_state(critical-write |mut s| -> {
@@ -213,7 +217,7 @@ define pub actor OriginPool receives Checkout | Release | Retire as
       s.generation = Generation(s.generation.value + 1);
       val closed = s.idle.length;
       s.idle = [];                 // drops every idle conn in reverse order
-      closed
+      ^ closed
     });
   }
 
@@ -235,10 +239,10 @@ mtd (self: Lease) into_conn() -> Conn<Leased> { ^ take! self.conn; }
 pub susp fnc with_lease<R>(
   ActorRef<OriginPool> pool,
   Duration wait_at_most,
-  susp fnc(borrow! mut Lease) -> (R, Option<policy.ReleaseObservation>) body
+  susp fnc(mut Lease) -> (R, Option<policy.ReleaseObservation>) body
 ) -> Result<R, PoolError> {
   let mut lease = (await pool.request(Checkout(:wait_at_most)))?;
-  val outcome = trap! await body(borrow! mut lease);
+  val outcome = trap! await body(mut lease);
   val observation = match<Option<policy.ReleaseObservation>> outcome over
     on Ok((_, observed)) -> observed,
     on Err() -> None

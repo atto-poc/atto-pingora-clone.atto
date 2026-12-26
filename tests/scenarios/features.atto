@@ -256,7 +256,7 @@ fnc exercise(): void {
   check(fetch2(2) == 6, "async routine");
   val int awaited = await load(4);
   check(awaited == 5, "await");
-  using await load(1) as scope {
+  using await load(1) as @scope {
     check(scope == 2, "using ... as scope");
   }
   val ActorRef<Proxy> proxy = spawn Proxy();
@@ -270,8 +270,8 @@ fnc exercise(): void {
   val int work_result = await work;
   check(work_result == 1, "task await");
   nb select { case writech ch, 1: { } }
-  val borrow int loan = borrow! xs.get(0);
-  check(loan == 1, "borrow!");
+  val int loan = xs.get(0);                 // borrowing is implicit; no borrow! sigil
+  check(loan == 1, "implicit borrow");
   val int taken = take! xs.get(1);
   check(taken == 2, "take!");
   val int shared = share! xs.get(2);

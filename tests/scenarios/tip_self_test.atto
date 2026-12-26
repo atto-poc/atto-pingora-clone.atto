@@ -1,0 +1,28 @@
+// TIP TARGET SOURCE — atto-spec main @ 79303cef. NOT compiler-verified.
+// A backend harness must EXECUTE this and require exit 0. It runs the pure
+// policy (which must agree with reference/reuse-policy.mjs and
+// reference/expiry-policy.mjs), the binary wire patterns and the overload
+// fixture. No sockets, timers or actors.
+
+import stdio from std.io;
+import policy from +src/policy;
+import wire from +src/wire;
+import gap from +src/gap-fill;
+
+pub fnc main() -> int {
+  val suites: List<(string, fnc() -> int)> = [
+    ("policy", policy.policy_self_test),
+    ("wire", wire.wire_self_test),
+    ("gap-fill overloads", gap.gap_fill)
+  ];
+  let mut failed = 0;
+  for (name, suite) in suites do
+    val outcome = trap! suite();
+    do match<void> outcome over
+      on Ok(0) -> { stdio.out << "PASS ${name}"; }
+      on Ok(code) -> { stdio.out << "FAIL ${name} (case ${code})"; set failed <- failed + 1; }
+      on Err(error) -> { stdio.out << "FAIL ${name}: ${error.message}"; set failed <- failed + 1; }
+    end
+  done
+  ^ if failed eq 0 then 0 else 1 fi;
+}

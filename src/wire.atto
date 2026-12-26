@@ -1,0 +1,140 @@
+// TIP TARGET SOURCE — atto-spec main @ 79303cef. NOT compiler-verified.
+// Native ingress framing (README milestone 1), with typed binary patterns
+// instead of a host HTTP parser:
+//   * a request-line method gate using byte-sequence patterns, and
+//   * PROXY protocol v2 headers from a trusted local load balancer, decoded
+//     with `packet { ... }` field patterns.
+// spec/27-aot-overloads-nested-and-binary-patterns.md §3 and §3.1. Every length
+// is checked before a read; truncation is a normal non-match, never an
+// out-of-bounds read, an allocation of attacker-chosen size, or a panic.
+
+import policy from +src/policy;
+
+// --- request-line method gate ------------------------------------------------------
+// Decimal byte literals only (no 0x in the portable lexer). "GET " = 71 69 84 32.
+
+define pub enum EarlyMethod as
+  Get(ByteView)        // rest of the request line, borrowed from the input
+  NotAllowed(string)   // a known method we refuse with 405
+  Garbage
+end
+
+pub fnc sniff_method(Bytes head) -> EarlyMethod {
+  return match<EarlyMethod> head over
+    on bytes[71, 69, 84, 32 | rest] -> EarlyMethod.Get(rest),
+    on bytes[72, 69, 65, 68, 32 | _] -> EarlyMethod.NotAllowed("HEAD"),
+    on bytes[80, 79, 83, 84, 32 | _] -> EarlyMethod.NotAllowed("POST"),
+    on bytes[80, 85, 84, 32 | _] -> EarlyMethod.NotAllowed("PUT"),
+    on bytes[68, 69, 76, 69, 84, 69, 32 | _] -> EarlyMethod.NotAllowed("DELETE"),
+    on bytes[79, 80, 84, 73, 79, 78, 83, 32 | _] -> EarlyMethod.NotAllowed("OPTIONS"),
+    on _ -> EarlyMethod.Garbage
+  end;
+}
+
+// --- PROXY protocol v2 -------------------------------------------------------------------
+// 12-byte signature, then: version (4 bits, must be 2), command (4 bits:
+// 0 LOCAL, 1 PROXY), family (4 bits: 1 INET), transport (4 bits: 1 STREAM),
+// u16be length, then exactly `length` bytes of addresses + TLVs.
+
+define pub struct ProxiedPeer as
+  Bytes source_addr;       // 4 bytes, owned copy
+  int source_port;
+  Bytes dest_addr;
+  int dest_port;
+end
+
+define pub enum ProxyHeader as
+  Local                    // health check from the LB itself; use the socket peer
+  Proxied(ProxiedPeer)
+  Absent                   // no signature: plain connection
+  Rejected(string)
+end
+
+pub fnc parse_proxy_v2(Bytes input) -> (ProxyHeader, ByteView) {
+  return match<(ProxyHeader, ByteView)> input over
+    on bytes[13, 10, 13, 10, 0, 13, 10, 81, 85, 73, 84, 10 | header] -> parse_proxy_body(header),
+    on _ -> (ProxyHeader.Absent, input.view())
+  end;
+}
+
+fnc parse_proxy_body(ByteView header) -> (ProxyHeader, ByteView) {
+  return match<(ProxyHeader, ByteView)> header over
+    on packet {
+      version: bits[4],
+      command: bits[4],
+      family: bits[4],
+      transport: bits[4],
+      length: u16be,
+      body: bytes[length],
+      ..rest
+    } when version eq 2 and length lte 216 -> {
+      // 216 = 12 address bytes + a bounded TLV budget; larger headers are refused.
+      val decoded = match<ProxyHeader> (command, family, transport) over
+        on (0, _, _) -> ProxyHeader.Local,
+        on (1, 1, 1) -> decode_inet(body),
+        on (1, _, _) -> ProxyHeader.Rejected("only TCP over IPv4 is accepted"),
+        on _ -> ProxyHeader.Rejected("unknown PROXY command")
+      end;
+      (decoded, rest)
+    },
+    on packet { version: bits[4], ..rest } when version neq 2 ->
+      (ProxyHeader.Rejected("unsupported PROXY version"), rest),
+    on _ -> (ProxyHeader.Rejected("truncated PROXY header"), header)
+  end;
+}
+
+fnc decode_inet(ByteView body) -> ProxyHeader {
+  ^ match<ProxyHeader> body over
+    on packet {
+      src: bytes[4],
+      dst: bytes[4],
+      src_port: u16be,
+      dst_port: u16be,
+      ..tlvs
+    } -> ProxyHeader.Proxied(ProxiedPeer(
+      source_addr: copy! src,        // explicit owned copy; the view cannot escape
+      source_port: src_port.to_int(),
+      dest_addr: copy! dst,
+      dest_port: dst_port.to_int()
+    )),
+    on _ -> ProxyHeader.Rejected("short INET address block")
+  end;
+}
+
+// Only the configured local LB may speak PROXY v2; from anyone else the header
+// is itself a reason to drop the connection (it would let a client forge its
+// source address).
+pub fnc accept_proxy_header(ProxyHeader header, bool peer_is_trusted_lb) -> Result<Option<ProxiedPeer>, string> {
+  ^ match<Result<Option<ProxiedPeer>, string>> (header, peer_is_trusted_lb) over
+    on (ProxyHeader.Absent, _) -> Ok(None),
+    on (_, false) -> Err("PROXY header from untrusted peer"),
+    on (ProxyHeader.Local, true) -> Ok(None),
+    on (ProxyHeader.Proxied(peer), true) when peer.dest_port eq policy.LISTEN.port.value -> Ok(Some(peer)),
+    on (ProxyHeader.Proxied(_), true) -> Err("PROXY destination is not this listener"),
+    on (ProxyHeader.Rejected(why), true) -> Err(why)
+  end;
+}
+
+pub fnc wire_self_test() -> int {
+  val get = Bytes.from_list([71, 69, 84, 32, 47, 32, 72]);
+  unless match<bool> sniff_method(get) over on EarlyMethod.Get(_) -> true, on _ -> false end { ^ 1; }
+  unless match<bool> sniff_method(Bytes.from_list([71, 69, 84])) over on EarlyMethod.Garbage -> true, on _ -> false end { ^ 2; }
+
+  // PROXY v2, PROXY command, TCP4, 12-byte body: 10.0.0.1:40000 -> 127.0.0.1:18080.
+  val header = Bytes.from_list([
+    13, 10, 13, 10, 0, 13, 10, 81, 85, 73, 84, 10,
+    33, 17, 0, 12,
+    10, 0, 0, 1,  127, 0, 0, 1,
+    156, 64,  70, 160,
+    71, 69, 84, 32
+  ]);
+  val (parsed, rest) = parse_proxy_v2(header);
+  val accepted = accept_proxy_header(parsed, true);
+  unless match<bool> accepted over on Ok(Some(peer)) when peer.source_port eq 40000 -> true, on _ -> false end { ^ 3; }
+  unless match<bool> sniff_method(rest.to_owned()) over on EarlyMethod.Get(_) -> true, on _ -> false end { ^ 4; }
+  unless accept_proxy_header(parsed, false).is_err() { ^ 5; }
+  // Truncated: claims 12 body bytes, carries 3.
+  val (short, _) = parse_proxy_v2(header.slice(0, 19));
+  unless match<bool> short over on ProxyHeader.Rejected(_) -> true, on _ -> false end { ^ 6; }
+  ^ 0;
+}

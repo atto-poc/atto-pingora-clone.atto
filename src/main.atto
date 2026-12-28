@@ -34,7 +34,7 @@ define pub const MAX_BUFFERED: int = 1048576;
 define actor ProxyWorker receives String as
   susp receive(ActorMail<String> mail) -> void {
     val request = http.claim(mail.value);
-    using telemetry.span("proxy.request") as span {
+    using telemetry.span("proxy.request") as mut @span {
       span.set_attribute("http.target", request.target);
       val outcome = trap! await proxy_one(request, span);
       do match<void> outcome over
@@ -69,7 +69,7 @@ susp fnc proxy_one(http.ServerRequest request, telemetry.Span span) -> void {
         on None -> {}
       end
       await request.respond(refuse.status, "text/plain", refuse.reason);
-      None
+      ^ None
     }
   end;
   guard path.is_some() { return; }
@@ -85,7 +85,7 @@ susp fnc proxy_one(http.ServerRequest request, telemetry.Span span) -> void {
   with timeout(10s) {
     using await http.request("GET",
         "http://${policy.ORIGIN.host}:${policy.ORIGIN.port.value}${path.unwrap()}",
-        [("Accept", "application/octet-stream, text/plain"), ("Accept-Encoding", "identity")]) as response {
+        [("Accept", "application/octet-stream, text/plain"), ("Accept-Encoding", "identity")]) as mut @response {
       val admitted = policy.admit_response(policy.OriginHead(
         status: response.status,
         content_types: response.header_values("Content-Type"),
@@ -112,7 +112,7 @@ susp fnc proxy_one(http.ServerRequest request, telemetry.Span span) -> void {
       // 3. Bounded buffering before committing the downstream status. The
       // current chunked runtime cannot guarantee a client-visible failure after
       // a committed abort, so streaming waits for verified abort semantics.
-      using response.take_body() as body {
+      using response.take_body() as mut @body {
         let mut ByteBuffer buffered = ByteBuffer.with_capacity(MAX_PULL);
         loop {
           val chunk = await body.read_chunk(MAX_PULL);
@@ -204,13 +204,13 @@ pub susp fnc main() -> void {
   };
   actors.register("upstream-health", health);
   using await http.listen(policy.LISTEN.host, policy.LISTEN.port.value,
-      backlog = 16, max_body = MAX_BUFFERED, timeout_ms = 10000) as server {
+      backlog = 16, max_body = MAX_BUFFERED, timeout_ms = 10000) as mut @server {
     val handler = http.handler<ProxyWorker>().pooled(8);
     stdio.out << server.port.to_string();
     loop {
       val request = await server.accept();
       if await health.request(Admit()) do
-        handler.dispatch(borrow! mut request);
+        handler.dispatch(mut request);
       else
         request.abort();
       fi

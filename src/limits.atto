@@ -1,0 +1,75 @@
+// TIP TARGET SOURCE — atto-spec main (2026-12-26). NOT compiler-verified.
+// Per-connection limits and an isolated header-filter worker.
+//
+// Constructs exercised here (feature-coverage gate, atto-poc-conformance):
+// `begin ... end` callable bodies, ::compose / ::and_then callable chains,
+// `set x++`, and execution-class actors (`isolated`, `untrusted`).
+
+import actors from std.actors;
+import policy from +src/policy;
+
+// --- limits as small pure steps, composed ----------------------------------------------
+
+fnc clamp_pull(int requested) -> int
+begin
+  ^ if requested gt 8192 then 8192 else requested fi;
+end
+
+fnc round_to_kib(int bytes) -> int
+begin
+  ^ ((bytes + 1023) / 1024) * 1024;
+end
+
+// Callable chains (language/explicit-invocation-v1.md). The spec fixes the
+// chain grammar but not, explicitly, the application order; this file
+// assumes the conventional reading: `a::compose b` applies b then a, and
+// `a::and_then b` applies a then b. Either way, pulls are rounded to whole
+// KiB first and then clamped.
+define pub const PULL_SIZE: Fnc<int, int> = clamp_pull::compose round_to_kib;
+define pub const PULL_SIZE_SAME: Fnc<int, int> = round_to_kib::and_then clamp_pull;
+
+pub fnc pull_size(int requested) -> int :: PULL_SIZE(requested) end
+
+// --- request counters ----------------------------------------------------------------------
+
+define pub class ConnectionBudget as
+  pub let int requests = 0;
+  pub let int max_requests = 100;
+
+  pub admit(mut self ConnectionBudget)() -> bool {
+    guard self.requests lt self.max_requests { return false; }
+    set self.requests++;
+    ^ true;
+  }
+end
+
+// --- an isolated header filter ----------------------------------------------------------------
+// Header filtering runs in an `isolated` execution class: its own heap and
+// no shared state, so a filter bug cannot corrupt the proxy worker
+// (language/actor-execution-classes-v1.md). Untrusted plug-in filters would
+// use `untrusted`, which additionally removes every host capability.
+
+define pub class FilterHeaders implements actors.UnaryRequest<List<(string, string)>> as
+  const List<(string, string)> headers;
+end
+
+define pub isolated actor HeaderFilter receives FilterHeaders as
+  receive(ActorMail<FilterHeaders> mail) -> void {
+    // Only the media-type allowlist and hardening headers survive.
+    val kept = mail.value.headers.iter()
+      .filter(|(name, _)| -> name eq "Content-Type" or name eq "Cache-Control")
+      .collect(max_items = 16);
+    mail.respond_with(kept).or_throw();
+  }
+end
+
+define pub untrusted actor PluginFilter receives FilterHeaders as
+  receive(ActorMail<FilterHeaders> mail) -> void {
+    // A plug-in sees copies only and can return nothing but headers.
+    mail.respond_with(mail.value.headers.iter()
+      .filter(|(name, _)| -> name neq "Authorization")
+      .collect(max_items = 16)).or_throw();
+  }
+end
+
+pub fnc admitted_media(policy.Media media) -> string :: policy.media_header(media) end

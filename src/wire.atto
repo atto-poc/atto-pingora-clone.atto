@@ -75,7 +75,7 @@ fnc parse_proxy_body(ByteView header) -> (ProxyHeader, ByteView) {
         on (1, _, _) -> ProxyHeader.Rejected("only TCP over IPv4 is accepted"),
         on _ -> ProxyHeader.Rejected("unknown PROXY command")
       end;
-      (decoded, rest)
+      ^ (decoded, rest)
     },
     on packet { version: bits[4], ..rest } when version neq 2 ->
       (ProxyHeader.Rejected("unsupported PROXY version"), rest),

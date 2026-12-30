@@ -5,7 +5,7 @@ No Cloudflare implementation code is copied. **Experimental, not production-read
 
 ## v0 scope
 
-The executed application is `guest/v0/main.atto`: a fixed loopback origin,
+The native integration application is `guest/v0/main.atto`: a fixed loopback origin,
 pooled source actors, closed route list, bodyless GET, bounded binary response
 buffering before downstream commitment, explicit await/backpressure, no automatic retry, no caller-selected
 upstream, no inbound header forwarding, and fail-closed media/status admission.
@@ -20,9 +20,14 @@ with 502. This is not a physical heap bound: boxed values and runtime copies
 add overhead. True streaming requires a downstream abort primitive that cannot
 silently complete a truncated successful response.
 
-The current Java/Graal transport uses host HTTP machinery (including its
-client pool). Pooled actors are not a proof of shared socket pooling, actual
-connection reuse, zero-copy, native AOT or throughput. No TLS, DNS, caching,
+The modern guest declares an explicit per-origin client pool of eight
+connections, 32 waiters, 5-second idle expiry, 60-second age expiry and a
+10-second request deadline. It uses a single-owned hosted HTTP byte stream
+and an explicit std.http namespace imported as client. The generic
+transport provider owns physical socket lease management. Source owns the
+route, status/media and logical byte limits. The earlier Java/Graal
+reference used host HTTP machinery; the current native guest verifies
+real TCP pool reuse/expiry on all three active backends. No TLS, DNS, caching,
 HTTP/2/3, arbitrary routing, HEAD, request-body forwarding, retries or
 production security certification is claimed.
 
@@ -33,25 +38,40 @@ production security certification is claimed.
 (`src/policy.atto`), binary ingress patterns and PROXY protocol v2
 (`src/wire.atto`), a typestate connection pool (`src/pool.atto`), real overload
 sets (`src/gap-fill.atto`) and a sealed-state `src/main.atto`. It uses TARGET
-constructs no compiler accepts yet and is **NOT_EXECUTED**. `guest/v0/main.atto`
-is the last code that passed the exact-head guest run, and CI now runs that file.
+constructs no compiler accepts yet and is **NOT_EXECUTED**. The earlier `guest/v0/main.atto`
+at commit `887ba206` was the last pinned Java reference. The current
+native integration lane uses the modern executable `guest/v0/main.atto`;
+the broader tip source remains separate target coverage.
 See [docs/TIP_CONSTRUCTS.md](docs/TIP_CONSTRUCTS.md) for the construct-to-spec
 map and the fixes in this pass (including: `overload` is not a keyword).
 
 ## Verification
 
-`SOURCE_REF` pins the public Java compiler; the workflow builds it and checks
-and executes the real guest against a deterministic local origin. Python is
-test harness only, not a proxy or user-facing CLI. Until the exact-head run
-passes, this is unverified source, not a runnable release. Other backends are
-NOT_EXECUTED. No private checkout token is required.
+The native application uses the same source on LLVM, Cranelift and .NET
+NativeAOT. All three passed the actual 13-case wire suite at one and four
+carriers locally and in Linux CI. The existing
+Java reference CI runs an explicitly pinned historical source and Java
+compiler. The governing additive HTTP byte/connection-pool contract is
+proposed in [atto-spec #1193](https://github.com/atto-lang/atto-spec/pull/1193).
 
-Run with JDK 25 and the pinned compiler built via Maven:
+The actual native wire harness expects a compiled guest or trusted source
+compiler adapter that admits separate capability grants:
+
 ```sh
-export ATTO_SOURCE_DIR=/path/to/atto-source.java
-bash scripts/compiler.sh --check --platform=server guest/v0/main.atto
-python3 tests/wire.py bash scripts/compiler.sh --platform=server --allow-net=127.0.0.1:18080,127.0.0.1:18081 guest/v0/main.atto
+python3 -B tests/wire.py /path/to/native-launcher \
+  --allow-net-listen=127.0.0.1:18080 \
+  --allow-net-connect=127.0.0.1:18081
 ```
+
+For an adapter that compiles source, append its normal platform/source
+arguments. The test serves a real local origin and exercises exact binary,
+content-length and chunked framing, duplicate/unsupported media, invalid
+origin framing, premature EOF, 1 MiB quota, concurrent clients, real TCP
+pool reuse and idle expiry, close-driven retirement, explicit denial with
+no outbound socket, and shutdown while the origin is pending. The Python
+harness supplies no proxy behavior. Formal pool-model checks remain
+independent source-free evidence. See [native parity and performance](docs/NATIVE_PARITY.md)
+for exact revisions and comparative timings.
 
 ## Next milestones
 

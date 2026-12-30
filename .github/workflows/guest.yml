@@ -1,4 +1,4 @@
-name: Exact-head Atto proxy guest
+name: Historical pinned Java proxy wire reference
 on:
   pull_request:
   push:
@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 jobs:
-  wire:
+  historical-java-wire:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -20,11 +20,17 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          # Java remains a read-only historical reference.
+          historical="$RUNNER_TEMP/historical-proxy"
+          git fetch --depth=1 origin 887ba20601c5d1b36f7a682c48adc5d40f924727
+          git worktree add --detach "$historical" FETCH_HEAD
+          test "$(git -C "$historical" rev-parse HEAD)" = 887ba20601c5d1b36f7a682c48adc5d40f924727
+          echo "HISTORICAL_PROXY_DIR=$historical" >> "$GITHUB_ENV"
           export JAVA_HOME="${JAVA_HOME_25_X64:?JDK 25 required}"
           export PATH="$JAVA_HOME/bin:$PATH"
           java -version
           compiler="$RUNNER_TEMP/atto-source.java"
-          sha="$(tr -d '[:space:]' < SOURCE_REF)"
+          sha="$(tr -d '[:space:]' < "$historical/SOURCE_REF")"
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
           git init "$compiler"
           git -C "$compiler" remote add origin https://github.com/atto-lang/atto-source.java.git
@@ -35,9 +41,10 @@ jobs:
           echo "ATTO_SOURCE_DIR=$compiler" >> "$GITHUB_ENV"
           echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
           echo "$JAVA_HOME/bin" >> "$GITHUB_PATH"
-      - name: Compile and exercise actual guest over HTTP
+      - name: Compile and exercise historical exact source over HTTP
         run: |
           set -euo pipefail
+          cd "$HISTORICAL_PROXY_DIR"
           git hash-object guest/v0/main.atto
           bash scripts/compiler.sh --check --platform=server guest/v0/main.atto
           python3 tests/wire.py bash scripts/compiler.sh --platform=server --allow-net=127.0.0.1:18080,127.0.0.1:18081 guest/v0/main.atto

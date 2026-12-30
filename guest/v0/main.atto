@@ -1,120 +1,150 @@
-// EXECUTED LANE — the code of src/main.atto at 27f2aef (only this header
-// comment differs), the last commit
-// whose exact-head guest run passed (Java compiler pinned by SOURCE_REF,
-// tests/wire.py against a real local origin). Keep this file compiling on the
-// pinned compiler; tip-of-spec work lives in src/ (see docs/TIP_CONSTRUCTS.md).
-// Loopback-only v0 transport adapter. HTTP framing stays with the runtime.
-// No caller-controlled authority, credentials, redirects, retries or cache.
+// Executable fixed-origin reverse proxy. Source owns route, response policy,
+// and logical byte quota; the hosted client owns authenticated socket leases.
+import namespace client from std.http;
+
 define actor ProxyWorker as
-  receive(ActorMail<string> mail): void {
+  susp receive(ActorMail<String> mail): void {
     val request = http.claim(mail.value);
-    try {
-      if request.method != "GET" do
-        request.set_header("Allow", "GET");
-        await request.respond(405, "text/plain", "method not supported");
+    if request.method neq "GET" do
+      request.set_header("Allow", "GET");
+      await request.respond(405, "text/plain", "method not supported");
+      return;
+    fi
+    val target = request.target;
+    if !(target eq "/" || target eq "/health" || target eq "/blob" ||
+         target eq "/missing" || target eq "/large" || target eq "/redirect" ||
+         target eq "/encoding" || target eq "/empty" || target eq "/no-content" ||
+         target eq "/chunked-large" || target eq "/limit" || target eq "/chunked-blob" ||
+         target eq "/duplicate-media" || target eq "/unsupported-media" || target eq "/bad-framing" ||
+         target eq "/truncated" || target eq "/connection-close" || target eq "/slow") do
+      await request.respond(404, "text/plain", "route not configured");
+      return;
+    fi
+    if request.header("Transfer-Encoding") neq "" ||
+       (request.header("Content-Length") neq "" && request.header("Content-Length") neq "0") do
+      await request.respond(400, "text/plain", "body not supported");
+      return;
+    fi
+    val inbound = await request.read_chunk(1);
+    if inbound.size != 0 do
+      await request.respond(400, "text/plain", "body not supported");
+      return;
+    fi
+
+    // No inbound header, credentials, host or body reaches the origin.
+    val opened = trap! await client.request("GET", "http://127.0.0.1:18081" + target,
+      Array.of(Tuple.of("Accept", "application/octet-stream, text/plain"),
+               Tuple.of("Accept-Encoding", "identity")));
+    if opened.is_err() do
+      await request.respond(502, "text/plain", "origin unavailable");
+      return;
+    fi
+    val response = (take! opened).unwrap();
+    val int status = response.status;
+    val media_types = response.header_values("Content-Type");
+    val encodings = response.header_values("Content-Encoding");
+    val bool supported_status = status == 200 || status == 204 || status == 400 ||
+      status == 404 || status == 410 || status == 500 || status == 503;
+    if !supported_status || encodings.size != 0 || media_types.size > 1 do
+      val retired = trap! await response.close();
+      if retired.is_err() do stdio.log("origin response retirement failed"); fi
+      await request.respond(502, "text/plain", "unsupported origin response");
+      return;
+    fi
+
+    // Only fixed media strings enter downstream response metadata.
+    let String content_type = "application/octet-stream";
+    if media_types.size == 1 do
+      val media = media_types.get(0);
+      if media eq "text/plain" do
+        set content_type <- "text/plain";
+      elif media eq "text/plain; charset=utf-8" do
+        set content_type <- "text/plain; charset=utf-8";
+      elif media neq "application/octet-stream" do
+        val retired = trap! await response.close();
+        if retired.is_err() do stdio.log("origin response retirement failed"); fi
+        await request.respond(502, "text/plain", "unsupported origin media type");
         return;
       fi
-      // Closed, actor-local allowlist (no implicit file-level callable dependency).
-      val target = request.target;
-      if !(target == "/" || target == "/health" || target == "/blob" ||
-        target == "/missing" || target == "/large" || target == "/redirect" ||
-        target == "/encoding" || target == "/empty" || target == "/no-content" || target == "/chunked-large" || target == "/limit") do
-        await request.respond(404, "text/plain", "route not configured");
-        return;
-      fi
-      // Never forward an inbound request body or framing.
-      if request.header("Transfer-Encoding") != "" ||
-        (request.header("Content-Length") != "" && request.header("Content-Length") != "0") do
-        await request.respond(400, "text/plain", "body not supported");
-        return;
-      fi
-      val inbound = await request.read_chunk(1);
-      if inbound.size != 0 do
-        await request.respond(400, "text/plain", "body not supported");
-        return;
-      fi
-      // Authority is static and route is an exact match against a closed set.
-      val response = await http.request("GET",
-        "http://127.0.0.1:18081" + request.target,
-        [("Accept", "application/octet-stream, text/plain"), ("Accept-Encoding", "identity")]);
-      try {
-        val int status = response.status;
-        val media_types = response.header_values("Content-Type");
-        val encodings = response.header_values("Content-Encoding");
-        val bool supported_status = status == 200 || status == 204 || status == 400 ||
-          status == 404 || status == 410 || status == 500 || status == 503;
-        if !supported_status || encodings.size != 0 || media_types.size > 1 do
-          await request.respond(502, "text/plain", "unsupported origin response");
-          return;
-        fi
-        if media_types.size == 1 && media_types[0] != "text/plain" &&
-          media_types[0] != "text/plain; charset=utf-8" &&
-          media_types[0] != "application/octet-stream" do
-          await request.respond(502, "text/plain", "unsupported origin media type");
-          return;
-        fi
-        // Select only fixed literals; no implicit ownership transfer from a header.
-        val string content_type = (media_types.size == 1 && media_types[0] == "text/plain")
-          ? "text/plain" : ((media_types.size == 1 && media_types[0] == "text/plain; charset=utf-8")
-          ? "text/plain; charset=utf-8" : "application/octet-stream");
-        request.set_header("Cache-Control", "no-store");
-        request.set_header("X-Content-Type-Options", "nosniff");
-        if status == 204 do
-          await response.close();
-          await request.respond(204, content_type, "");
-          return;
-        fi
-        val body = response.take_body();
-        try {
-          // v0 safety profile: buffer at most 1 MiB of logical response bytes
-          // before committing downstream status. The current chunked runtime
-          // cannot guarantee a client-visible failure after a committed abort.
-          // Restore streaming only with verified incomplete-response framing.
-          let mut Array<int> buffered = [];
-          let int remaining = 1048576;
-          loop {
-            val chunk = await body.read_chunk(8192);
-            if chunk.size == 0 do break; fi
-            if chunk.size > 8192 || chunk.size > remaining do
-              await body.close();
-              await response.close();
-              await request.respond(502, "text/plain", "origin response exceeds quota");
-              return;
-            fi
-            remaining = remaining - chunk.size;
-            let int index = 0;
-            loop {
-              if index >= chunk.size do break; fi
-              buffered.add(chunk[index]);
-              index = index + 1;
-            }
-          }
-          await body.close();
-          await response.close();
-          await request.respond_bytes(status, content_type, buffered);
-        } finally {
-          await body.close();
-        }
-      } finally {
-        await response.close();
-      }
-    } catch (failure) {
-      if request.can_respond do
+    fi
+    request.set_header("Cache-Control", "no-store");
+    request.set_header("X-Content-Type-Options", "nosniff");
+    if status == 204 do
+      val retired = trap! await response.close();
+      if retired.is_err() do
         await request.respond(502, "text/plain", "origin unavailable");
       else
-        request.abort();
+        await request.respond(204, content_type, "");
       fi
+      return;
+    fi
+
+    // One owner and bounded pulls. Commit downstream status only after EOF.
+    val extracted = trap! response.take_body();
+    if extracted.is_err() do
+      val retired = trap! await response.close();
+      if retired.is_err() do stdio.log("origin response retirement failed"); fi
+      await request.respond(502, "text/plain", "origin unavailable");
+      return;
+    fi
+    val body = (take! extracted).unwrap();
+    val buffered = new Array<int>();
+    let int remaining = 1048576;
+    let int failed = 0;
+    loop {
+      val pulled = trap! await body.read_chunk(8192);
+      if pulled.is_err() do
+        set failed <- 1;
+        break;
+      fi
+      val chunk = (take! pulled).unwrap();
+      if chunk.size == 0 do
+        break;
+      fi
+      if chunk.size > 8192 || chunk.size > remaining do
+        set failed <- 2;
+        break;
+      fi
+      set remaining <- remaining - chunk.size;
+      for (const value of chunk) {
+        buffered.add(value);
+      }
     }
+    val body_closed = trap! await body.close();
+    val response_closed = trap! await response.close();
+    if failed == 0 && (body_closed.is_err() || response_closed.is_err()) do
+      set failed <- 1;
+    fi
+    if failed != 0 do
+      if failed == 2 do
+        await request.respond(502, "text/plain", "origin response exceeds quota");
+      else
+        await request.respond(502, "text/plain", "origin unavailable");
+      fi
+      return;
+    fi
+
+    val sent = trap! await request.respond_bytes(status, content_type, borrow! buffered);
+    if sent.is_err() do
+      request.abort();
+    fi
     return;
   }
 end
 
-pub suspends fnc main(): void {
+pub susp fnc main(): void {
+  // Root-owned pool. Configuration opens no socket.
+  val configured = client.configure_pool("http://127.0.0.1:18081",
+    8, 32, 5000, 60000, 10000);
+  if configured.is_err() do
+    stdio.log("invalid origin pool configuration");
+    return;
+  fi
   val server = http.listen("127.0.0.1", 18080, 16, 1048576, 10000);
   val handler = http.handler("ProxyWorker").pooled(8);
   stdio.println(server.port);
   loop {
     val request = await server.accept();
-    handler.dispatch(borrow! mut request);
+    handler.dispatch(take! request);
   }
 }

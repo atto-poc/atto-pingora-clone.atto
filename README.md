@@ -45,6 +45,17 @@ the broader tip source remains separate target coverage.
 See [docs/TIP_CONSTRUCTS.md](docs/TIP_CONSTRUCTS.md) for the construct-to-spec
 map and the fixes in this pass (including: `overload` is not a keyword).
 
+## Borrowing from two owners
+
+[Connection expiry](tests/scenarios/pool_expiry.atto) selects the earlier of the idle deadline
+and the absolute age limit. `lt=limit` ties the returned view to both candidate deadlines.
+Reuse extends the idle deadline, while the age limit still caps the lease. The guest exits
+with `10`, the change in effective expiry.
+
+Run this standalone example with a compiler that supports the
+[named lifetime syntax](https://github.com/atto-lang/atto-spec/blob/6c0d0d0c635c2bd10efd3206b806289c95d13928/spec/27-inferred-lifetimes.md).
+The `lt!` binder is part of the signature. Ordinary calls infer their loans.
+
 ## Verification
 
 The native application uses the same source on LLVM, Cranelift and .NET

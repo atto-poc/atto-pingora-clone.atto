@@ -1,0 +1,27 @@
+// A pooled connection expires at the earlier of its idle and absolute deadlines.
+// Read the tick before the pool can retire the connection.
+define class Deadline as
+  pub val int tick;
+end
+
+fnc expires_first<lt! limit>(
+  bool idle_first,
+  Borrow<Deadline, lt=limit> idle,
+  Borrow<Deadline, lt=limit> absolute
+) -> Borrow<Deadline, lt=limit> {
+  if idle_first do return idle; fi
+  return absolute;
+}
+
+pub fnc main() -> int {
+  val absolute = new Deadline(60);
+  val before_reuse = new Deadline(50);
+  val after_reuse = new Deadline(65);
+  val bool idle_first = before_reuse.tick < absolute.tick;
+  val bool still_idle_first = after_reuse.tick < absolute.tick;
+  val before = expires_first(idle_first, before_reuse, absolute).tick;
+  val after = expires_first(still_idle_first, after_reuse, absolute).tick;
+  if before neq before_reuse.tick do return 1; fi
+  if after neq absolute.tick do return 2; fi
+  return after - before;
+}

@@ -26,8 +26,8 @@ connections, 32 waiters, 5-second idle expiry, 60-second age expiry and a
 and an explicit std.http namespace imported as client. The generic
 transport provider owns physical socket lease management. Source owns the
 route, status/media and logical byte limits. The earlier Java/Graal
-reference used host HTTP machinery; current native guest verification and
-real TCP pool reuse/expiry evidence remain to be completed. No TLS, DNS, caching,
+reference used host HTTP machinery; the current native guest verifies
+real TCP pool reuse/expiry on all three active backends. No TLS, DNS, caching,
 HTTP/2/3, arbitrary routing, HEAD, request-body forwarding, retries or
 production security certification is claimed.
 
@@ -48,7 +48,8 @@ map and the fixes in this pass (including: `overload` is not a keyword).
 ## Verification
 
 The native application uses the same source on LLVM, Cranelift and .NET
-NativeAOT. It is currently a target under implementation. The existing
+NativeAOT. All three passed the actual 13-case wire suite at one and four
+carriers locally and in Linux CI. The existing
 Java reference CI runs an explicitly pinned historical source and Java
 compiler. The governing additive HTTP byte/connection-pool contract is
 proposed in [atto-spec #1193](https://github.com/atto-lang/atto-spec/pull/1193).
@@ -69,7 +70,8 @@ origin framing, premature EOF, 1 MiB quota, concurrent clients, real TCP
 pool reuse and idle expiry, close-driven retirement, explicit denial with
 no outbound socket, and shutdown while the origin is pending. The Python
 harness supplies no proxy behavior. Formal pool-model checks remain
-independent source-free evidence.
+independent source-free evidence. See [native parity and performance](docs/NATIVE_PARITY.md)
+for exact revisions and comparative timings.
 
 ## Next milestones
 

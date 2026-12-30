@@ -21,7 +21,7 @@ pub fnc main() -> int {
   val bool still_idle_first = after_reuse.tick < absolute.tick;
   val before = expires_first(idle_first, before_reuse, absolute).tick;
   val after = expires_first(still_idle_first, after_reuse, absolute).tick;
-  if before != before_reuse.tick do return 1; fi
-  if after != absolute.tick do return 2; fi
+  if before neq before_reuse.tick do return 1; fi
+  if after neq absolute.tick do return 2; fi
   return after - before;
 }

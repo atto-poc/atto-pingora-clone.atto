@@ -1,6 +1,6 @@
 // Executable fixed-origin reverse proxy. Source owns route, response policy,
 // and logical byte quota; the hosted client owns authenticated socket leases.
-import namespace client from std.http;
+import namespace http as client from std.http;
 
 define actor ProxyWorker as
   susp receive(ActorMail<String> mail): void {

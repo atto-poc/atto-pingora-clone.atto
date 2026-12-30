@@ -1,0 +1,45 @@
+name: Native AOT proxy wire parity
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  wire:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - backend: llvm
+            repository: atto-source.llvm
+            revision: afa0e93b247db8f4635c566cccbe859c9b63ca59
+            tree: b53d232cf6d695448eeb6dfdeb29a46db79ae0b4
+          - backend: cranelift
+            repository: atto-source.cranelift
+            revision: 21b05a77310497fec42e213665d9e337bb1589af
+            tree: e80a60142f47e5aae91bdc093f785a8e56a12275
+          - backend: net
+            repository: atto-source.net
+            revision: b30b38b4b53879a8e783f5409305421dac80903a
+            tree: 1b8ebabc5f5e91d2c42e9ea9392264d35a4c8b9a
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    env:
+      BACKEND: ${{ matrix.backend }}
+      COMPILER_REPOSITORY: ${{ matrix.repository }}
+      COMPILER_REVISION: ${{ matrix.revision }}
+      COMPILER_TREE: ${{ matrix.tree }}
+      DEMO_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        if: matrix.backend == 'net'
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build and exercise real native guest
+        run: bash tests/native-ci.sh

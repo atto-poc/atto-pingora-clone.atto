@@ -3,7 +3,7 @@
 // Updated 2026-12-25 to atto-spec main @ 79303cef: actor and container state is
 // sealed (handle_state only), actors have no constructors (`new` on an actor is
 // rejected; use spawn / VirtualActor.get), and a guard block must leave scope.
-import "std.collections" as collections;
+import collections from std.collections;
 import namespace stdio from std.io;
 
 /* Block /* nested */ comments. */
@@ -30,7 +30,7 @@ define state container Pool as
     let int idle: 0;
   }
   pub fnc add_idle(int n) -> int {
-    ^ handle_state(critical-write |mut s| -> { s.idle = s.idle + n; s.idle });
+    ^ handle_state(critical-write |mut s| -> { set s.idle <- s.idle + n; s.idle });
   }
   pub fnc idle() -> int {
     ^ handle_state(critical-read |s| -> s.idle);
@@ -42,7 +42,7 @@ define virtual actor Upstream receives int as
     let int requests: 0;
   }
   receive(ActorMail<int> mail) -> void {
-    self.handle_state(critical-write |mut s| -> { s.requests = s.requests + mail.value; });
+    self.handle_state(critical-write |mut s| -> { set s.requests <- s.requests + mail.value; });
   }
 end
 
@@ -53,7 +53,7 @@ define serial actor Proxy receives string emits string as
   on_start(): void { return; }
   on_stop(): void { return; }
   receive(ActorMail<string> mail) -> void {
-    self.handle_state(critical-write |mut s| -> { s.forwarded = s.forwarded + 1; });
+    self.handle_state(critical-write |mut s| -> { set s.forwarded <- s.forwarded + 1; });
   }
 end
 
@@ -62,7 +62,7 @@ define persistent actor CacheActor as
     mut int entries = 0;
   }
   receive(ActorMail<int> mail) -> void {
-    self.handle_state(critical-write |mut s| -> { s.entries = s.entries + mail.value; });
+    self.handle_state(critical-write |mut s| -> { set s.entries <- s.entries + mail.value; });
   }
 end
 
@@ -71,7 +71,7 @@ define durable actor StoreActor as
     mut int stored = 0;
   }
   receive(ActorMail<int> mail) -> void {
-    self.handle_state(critical-write |mut s| -> { s.stored = s.stored + mail.value; });
+    self.handle_state(critical-write |mut s| -> { set s.stored <- s.stored + mail.value; });
   }
 end
 
@@ -81,7 +81,7 @@ end
 
 define class Wrap<T> as
   mut T value;
-  constructor(T v) { self.value = v; }
+  constructor(T v) { set self.value <- v; }
   pub static fnc make(int v): Wrap<int> { return new Wrap<int>(v); }
   pub fnc get(): T { return self.value; }
 end

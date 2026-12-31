@@ -78,8 +78,8 @@ define pub final class Forward extends Verdict as
   pub final string path;
   pub final RouteKind kind;
   constructor(string path, RouteKind kind) {
-    self.path = path;
-    self.kind = kind;
+    set self.path <- path;
+    set self.kind <- kind;
   }
 end
 
@@ -92,9 +92,9 @@ define pub final class Refuse extends Verdict as
   }
   // Constructor overload by arity (spec/27 §1): 2-ary and 3-ary forms.
   constructor(int status, string reason, Option<(string, string)> header) {
-    self.status = status;
-    self.reason = reason;
-    self.header = header;
+    set self.status <- status;
+    set self.reason <- reason;
+    set self.header <- header;
   }
 end
 

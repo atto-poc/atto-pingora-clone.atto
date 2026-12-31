@@ -91,6 +91,9 @@ define class HttpBackend extends Backend implements Handler as
   pub fnc handle(): int { return 200; }
 end
 
+
+// A refined type is a declaration, not a statement (language/contract-refinement-v1.md).
+type Positive = i32 where self > 0;
 fnc check(bool ok, string scenario): void {
   if !ok do throw! new Error(scenario); fi
 }
@@ -193,7 +196,6 @@ fnc exercise(): void {
   check(joined == "ab", "string concat");
   stdio.println("count ${xs.size}");
   check(xs.get(1) == 2, "index");
-  type Positive = i32 where self > 0;
   val Positive pos = 1;
   check(pos == 1, "where refined type");
   val Pool pool = new Pool();
@@ -262,14 +264,14 @@ fnc exercise(): void {
   val ActorRef<Proxy> proxy = spawn Proxy();
   send "GET" to proxy;
   proxy.send("POST");
-  val Channel<int> ch = Channel.new<int>(1);
+  val Channel<int> ch = Channel<int>.bounded(1);
   writech ch, 42;
   val int from_ch = readch ch;
   check(from_ch == 42, "Channel writech/readch");
   val Task<int> work = task { return 1; };
   val int work_result = await work;
   check(work_result == 1, "task await");
-  nb select { case writech ch, 1: { } }
+  val sent = nb writech ch, 1;             // immediate probe (spec/27-channel-immediate-probes.md)
   val int loan = xs.get(0);                 // borrowing is implicit; no borrow! sigil
   check(loan == 1, "implicit borrow");
   val int taken = take! xs.get(1);
@@ -278,7 +280,7 @@ fnc exercise(): void {
   check(shared == 3, "share!");
   val int copied = copy! xs.get(0);
   check(copied == 1, "copy!");
-  val RingBuffer<int> buf = RingBuffer.new<int>(4);
+  val RingBuffer<int> buf = new RingBuffer<int>(4);
   buf.push(1);
   check(buf.size == 1, "RingBuffer");
   check(Integer.rem(7, 3) == 1, "Integer.rem");

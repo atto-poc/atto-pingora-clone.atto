@@ -16,6 +16,8 @@
 // registration, `spawn ... with { ... }`, `<<` output, `^` returns,
 // pipeline subject patterns, `#![permissions(...)]`.
 
+#![permissions(net.listen("127.0.0.1:18080"), net.connect("127.0.0.1:18081"))]
+
 import http from std.http;
 import stdio from std.io;
 import time from std.time;
@@ -23,8 +25,6 @@ import actors from std.actors;
 import telemetry from std.telemetry;
 import ns text from std.text;
 import policy from +src/policy;
-
-#![permissions(net.listen("127.0.0.1:18080"), net.connect("127.0.0.1:18081"))]
 
 define pub const MAX_PULL: int = 8192;
 define pub const MAX_BUFFERED: int = 1048576;

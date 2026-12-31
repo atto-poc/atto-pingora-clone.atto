@@ -55,14 +55,14 @@ fnc describe(policy.Media media) -> string {
 
 define class Budget as
   int remaining;
-  constructor(int remaining) { self.remaining = remaining; }
+  constructor(int remaining) { set self.remaining <- remaining; }
   // Constructor overloads: arity only, never same-arity alternatives.
   constructor() { self(1048576); }
 end
 
 mtd (mut self: Budget) charge(int bytes) -> bool {
   guard bytes lte self.remaining { return false; }
-  self.remaining = self.remaining - bytes;
+  set self.remaining <- self.remaining - bytes;
   ^ true;
 }
 

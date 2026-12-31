@@ -16,6 +16,8 @@
 // registration, `spawn ... with { ... }`, `<<` output, `^` returns,
 // pipeline subject patterns, `#![permissions(...)]`.
 
+#![permissions(net.listen("127.0.0.1:18080"), net.connect("127.0.0.1:18081"))]
+
 import http from std.http;
 import stdio from std.io;
 import time from std.time;
@@ -23,8 +25,6 @@ import actors from std.actors;
 import telemetry from std.telemetry;
 import ns text from std.text;
 import policy from +src/policy;
-
-#![permissions(net.listen("127.0.0.1:18080"), net.connect("127.0.0.1:18081"))]
 
 define pub const MAX_PULL: int = 8192;
 define pub const MAX_BUFFERED: int = 1048576;
@@ -156,13 +156,13 @@ define pub supervisor UpstreamHealth receives Observe | Admit as
     do match<void> mail.value over
       is Observe as observation -> {
         self.handle_state(critical-write |mut s| -> {
-          s.consecutive_failures = if observation.last_failed then s.consecutive_failures + 1 else 0 fi;
+          set s.consecutive_failures <- if observation.last_failed then s.consecutive_failures + 1 else 0 fi;
           val next = policy.next_upstream_state(s.consecutive_failures, s.threshold, observation.last_failed);
           // A Down -> serving transition re-admits the upstream; count it.
           if s.upstream eq policy.UpstreamState.Down and next neq policy.UpstreamState.Down do
-            s.readmissions += 1;
+            set s.readmissions += 1;
           fi
-          s.upstream = next;
+          set s.upstream <- next;
         });
       }
       is Admit as _ -> {
@@ -210,7 +210,7 @@ pub susp fnc main() -> void {
     loop {
       val request = await server.accept();
       if await health.request(Admit()) do
-        handler.dispatch(mut request);
+        handler.dispatch(borrow! request);   // lend to a `mut` formal (decisions/2026-12-31-ownership-operators-call-site-only.md)
       else
         request.abort();
       fi

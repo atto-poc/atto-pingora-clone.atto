@@ -7,6 +7,7 @@
 
 import actors from std.actors;
 import policy from +src/policy;
+import stdio from std.io;
 
 // --- limits as small pure steps, composed ----------------------------------------------
 
@@ -17,7 +18,9 @@ end
 
 fnc round_to_kib(int bytes) -> int
 begin
-  ^ ((bytes + 1023) / 1024) * 1024;
+  // `/` on two ints gives a double; whole KiB needs the explicit integer
+  // division (decisions/2026-12-31-int-division.md).
+  ^ Integer.div_trunc(bytes + 1023, 1024) * 1024;
 end
 
 // Callable chains (language/explicit-invocation-v1.md). The spec fixes the
@@ -36,7 +39,9 @@ define pub class ConnectionBudget as
   pub let int requests = 0;
   pub let int max_requests = 100;
 
-  pub admit(mut self ConnectionBudget)() -> bool {
+  // `self` is implicit; the compiler records that admit writes the object
+  // (decisions/2026-12-31-method-receivers-and-field-writes.md).
+  pub fnc admit() -> bool {
     guard self.requests lt self.max_requests { return false; }
     set self.requests++;
     ^ true;
@@ -50,8 +55,13 @@ end
 // use `untrusted`, which additionally removes every host capability.
 
 define pub class FilterHeaders implements actors.UnaryRequest<List<(string, string)>> as
-  const List<(string, string)> headers;
+  val List<(string, string)> headers;
 end
+
+// Proxy diagnostics go to stderr.
+fnc note_filtered(int seen, int kept) -> void {
+  stdio.err << "header filter kept ${kept} of ${seen}";
+}
 
 define pub isolated actor HeaderFilter receives FilterHeaders as
   receive(ActorMail<FilterHeaders> mail) -> void {
@@ -59,6 +69,9 @@ define pub isolated actor HeaderFilter receives FilterHeaders as
     val kept = mail.value.headers.iter()
       .filter(|(name, _)| -> name eq "Content-Type" or name eq "Cache-Control")
       .collect(max_items = 16);
+    // Paren-free call: the semicolon ends its arguments
+    // (language/unparenthesized-invocation-v1.md).
+    note_filtered mail.value.headers.length, kept.length;
     mail.respond_with(kept).or_throw();
   }
 end

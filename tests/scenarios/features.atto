@@ -3,7 +3,7 @@
 // Updated 2026-12-25 to atto-spec main @ 79303cef: actor and container state is
 // sealed (handle_state only), actors have no constructors (`new` on an actor is
 // rejected; use spawn / VirtualActor.get), and a guard block must leave scope.
-import "std.collections" as collections;
+import collections from std.collections;
 import namespace stdio from std.io;
 
 /* Block /* nested */ comments. */
@@ -30,7 +30,7 @@ define state container Pool as
     let int idle: 0;
   }
   pub fnc add_idle(int n) -> int {
-    ^ handle_state(critical-write |mut s| -> { s.idle = s.idle + n; s.idle });
+    ^ handle_state(critical-write |mut s| -> { set s.idle <- s.idle + n; s.idle });
   }
   pub fnc idle() -> int {
     ^ handle_state(critical-read |s| -> s.idle);
@@ -42,7 +42,7 @@ define virtual actor Upstream receives int as
     let int requests: 0;
   }
   receive(ActorMail<int> mail) -> void {
-    self.handle_state(critical-write |mut s| -> { s.requests = s.requests + mail.value; });
+    self.handle_state(critical-write |mut s| -> { set s.requests <- s.requests + mail.value; });
   }
 end
 
@@ -53,7 +53,7 @@ define serial actor Proxy receives string emits string as
   on_start(): void { return; }
   on_stop(): void { return; }
   receive(ActorMail<string> mail) -> void {
-    self.handle_state(critical-write |mut s| -> { s.forwarded = s.forwarded + 1; });
+    self.handle_state(critical-write |mut s| -> { set s.forwarded <- s.forwarded + 1; });
   }
 end
 
@@ -62,7 +62,7 @@ define persistent actor CacheActor as
     mut int entries = 0;
   }
   receive(ActorMail<int> mail) -> void {
-    self.handle_state(critical-write |mut s| -> { s.entries = s.entries + mail.value; });
+    self.handle_state(critical-write |mut s| -> { set s.entries <- s.entries + mail.value; });
   }
 end
 
@@ -71,7 +71,7 @@ define durable actor StoreActor as
     mut int stored = 0;
   }
   receive(ActorMail<int> mail) -> void {
-    self.handle_state(critical-write |mut s| -> { s.stored = s.stored + mail.value; });
+    self.handle_state(critical-write |mut s| -> { set s.stored <- s.stored + mail.value; });
   }
 end
 
@@ -81,7 +81,7 @@ end
 
 define class Wrap<T> as
   mut T value;
-  constructor(T v) { self.value = v; }
+  constructor(T v) { set self.value <- v; }
   pub static fnc make(int v): Wrap<int> { return new Wrap<int>(v); }
   pub fnc get(): T { return self.value; }
 end
@@ -91,6 +91,9 @@ define class HttpBackend extends Backend implements Handler as
   pub fnc handle(): int { return 200; }
 end
 
+
+// A refined type is a declaration, not a statement (language/contract-refinement-v1.md).
+type Positive = i32 where self > 0;
 fnc check(bool ok, string scenario): void {
   if !ok do throw! new Error(scenario); fi
 }
@@ -193,7 +196,6 @@ fnc exercise(): void {
   check(joined == "ab", "string concat");
   stdio.println("count ${xs.size}");
   check(xs.get(1) == 2, "index");
-  type Positive = i32 where self > 0;
   val Positive pos = 1;
   check(pos == 1, "where refined type");
   val Pool pool = new Pool();
@@ -262,14 +264,14 @@ fnc exercise(): void {
   val ActorRef<Proxy> proxy = spawn Proxy();
   send "GET" to proxy;
   proxy.send("POST");
-  val Channel<int> ch = Channel.new<int>(1);
+  val Channel<int> ch = Channel<int>.bounded(1);
   writech ch, 42;
   val int from_ch = readch ch;
   check(from_ch == 42, "Channel writech/readch");
   val Task<int> work = task { return 1; };
   val int work_result = await work;
   check(work_result == 1, "task await");
-  nb select { case writech ch, 1: { } }
+  val sent = nb writech ch, 1;             // immediate probe (spec/27-channel-immediate-probes.md)
   val int loan = xs.get(0);                 // borrowing is implicit; no borrow! sigil
   check(loan == 1, "implicit borrow");
   val int taken = take! xs.get(1);
@@ -278,7 +280,7 @@ fnc exercise(): void {
   check(shared == 3, "share!");
   val int copied = copy! xs.get(0);
   check(copied == 1, "copy!");
-  val RingBuffer<int> buf = RingBuffer.new<int>(4);
+  val RingBuffer<int> buf = new RingBuffer<int>(4);
   buf.push(1);
   check(buf.size == 1, "RingBuffer");
   check(Integer.rem(7, 3) == 1, "Integer.rem");

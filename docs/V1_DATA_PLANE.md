@@ -25,8 +25,8 @@ Graal and Java compilers. Until a wire run on a backend is recorded here, treat 
 The last row is a real trade: v0 can still send 502 because it holds the whole body first. v1 has already sent
 the status by then.
 
-The source is split like a Pingora service: `request_filter` refuses a request, `upstream_peer` picks the
-origin, and the headers set before `relay_response` are the response filter. `/private/` gives 403 and other
+The source is split like a Pingora service. In `policy.atto`, `request_filter` refuses a request and
+`upstream_peer` picks the origin. In `main.atto`, and the headers set before `relay_response` are the response filter. `/private/` gives 403 and other
 methods give 405.
 
 It listens on `127.0.0.1:18185` with 128 pooled worker actors. Origins are ports 18181, 18182 and 18184 on

@@ -98,6 +98,19 @@ define pub final class Refuse extends Verdict as
   }
 end
 
+// First-class pattern values (language/first-class-pattern-values-v1.md): the
+// statuses a shared cache may store. An arm may name a Pattern value directly.
+define pub const CACHEABLE: Pattern[] = [on 200, on 203, on 301];
+
+pub fnc cacheable(int status) -> bool ::
+  match<bool> status over
+    CACHEABLE[0] -> true,
+    CACHEABLE[1] -> true,
+    CACHEABLE[2] -> true,
+    _ -> false
+  end
+end
+
 pub fnc admit_request(RequestHead head) -> Verdict {
   return seq
     // Never forward an inbound request body or its framing.

@@ -46,6 +46,13 @@ define pub class ConnectionBudget as
     set self.requests++;
     ^ true;
   }
+
+  // A written receiver names it: here `this`
+  // (decisions/2026-12-31-method-receivers-and-field-writes.md).
+  pub release(mut this)() -> void {
+    guard this.requests gt 0 { return; }
+    set this.requests--;
+  }
 end
 
 // --- an isolated header filter ----------------------------------------------------------------
@@ -63,7 +70,9 @@ fnc note_filtered(int seen, int kept) -> void {
   stdio.err << "header filter kept ${kept} of ${seen}";
 }
 
-define pub isolated actor HeaderFilter receives FilterHeaders as
+// `unary`: every message is a UnaryRequest answered with respond_with
+// (decisions/2026-12-31-open-surface-forms.md, Q9).
+define pub isolated unary actor HeaderFilter receives FilterHeaders as
   receive(ActorMail<FilterHeaders> mail) -> void {
     // Only the media-type allowlist and hardening headers survive.
     val kept = mail.value.headers.iter()

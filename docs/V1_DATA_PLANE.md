@@ -10,28 +10,28 @@ runs today.
 which are on the `feat/proxy-data-path-20270101` branches of the five compilers.
 
 On Linux x64 all 20 wire checks of [proxy-lab](https://github.com/atto-lang/atto-platform-conformance/tree/feat/proxy-lab-20270101/tools/proxy-lab)
-pass on LLVM, Cranelift, .NET, Java and Graal
-([run](https://github.com/the1mills/atto-ci-mirror-test/actions/runs/53197425319); that run is marked failed because its later speed step had a script error).
+pass on LLVM, Cranelift, .NET, Java and Graal ([run](https://github.com/the1mills/atto-ci-mirror-test/actions/runs/53211102768)).
 Replacing the worker under load was tested with the
 [reverse proxy](https://github.com/atto-poc/atto-reverse-proxy-demo.atto/blob/feat/native-data-plane-20270101/docs/DATA_PLANE.md),
 not with this program.
 
-The commits of this run: LLVM `ebc42963`, Cranelift `5aac6142`, .NET `daa83d87`, Java `ab0695f7`, Graal `5064d2b5`.
+Commits of this run: Cranelift `5aac6142`, .NET `daa83d87`, Java `3c5bcb45`, Graal `89a57de1`, and LLVM `76561f7e`, which
+is the proxy branch plus [atto-source.llvm #2940](https://github.com/atto-lang/atto-source.llvm/pull/2940). Cranelift programs use the same
+LLVM runtime.
 
 ## Speed
 
-Measured on a shared 4-core Linux runner with 64 clients, median of three rounds, no errors
-([run](https://github.com/the1mills/atto-ci-mirror-test/actions/runs/53203700151)). The load program and the origins run on the same machine, so compare only numbers
-from this table.
+Measured on a shared 4-core Linux runner with 64 clients, median of three rounds, no errors ([run](https://github.com/the1mills/atto-ci-mirror-test/actions/runs/53211102768)).
+The load program and the origins run on the same machine, so compare only numbers from this table.
 
 | Proxy | 1 KiB, requests/s | 64 KiB, requests/s |
 |---|--:|--:|
-| Pingora, 4 threads | 46,544 | 17,593 |
-| LLVM | 32,093 | 19,921 |
-| Cranelift | 31,903 | 19,764 |
-| Java | 24,326 | 16,363 |
-| .NET | 23,286 | 16,413 |
-| Graal | 16,021 | 12,179 |
+| Pingora, 4 threads | 62,127 | 24,824 |
+| LLVM | 51,020 | 29,824 |
+| Cranelift | 50,952 | 30,254 |
+| .NET | 35,850 | 24,629 |
+| Java | 35,187 | 23,835 |
+| Graal | 26,277 | 18,886 |
 
 "Pingora" here is a minimal proxy on the real library. It has none of this clone's path rules or failover.
 

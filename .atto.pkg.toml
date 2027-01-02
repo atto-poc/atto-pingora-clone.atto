@@ -10,7 +10,7 @@ name = "@atto-poc.web.pingora"
 version = "0.1.0"
 
 [source]
-roots = ["guest/v0", "src", "tests/scenarios"]
+roots = ["guest/v0", "guest/v1", "src", "tests/scenarios"]
 import_paths = []
 
 [entrypoints]

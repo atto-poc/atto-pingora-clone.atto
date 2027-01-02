@@ -31,6 +31,11 @@ real TCP pool reuse/expiry on all three active backends. No TLS, DNS, caching,
 HTTP/2/3, arbitrary routing, HEAD, request-body forwarding, retries or
 production security certification is claimed.
 
+## v1 scope
+
+`guest/v1/main.atto` streams bodies, forwards request bodies and headers, and can try a second peer. It needs
+compiler support that is not on `main` yet: see [docs/V1_DATA_PLANE.md](docs/V1_DATA_PLANE.md).
+
 ## Tip-of-spec source (2026-12-25, TARGET SOURCE)
 
 `src/` is the same proxy rewritten against the tip of

@@ -1,0 +1,66 @@
+// Pingora-style proxy: a request filter, a peer choice and a response filter,
+// written in Atto. The runtime owns sockets and moves every body byte.
+//
+// v0 buffers each response and can turn a broken origin into a 502. v1 streams,
+// so an origin that breaks mid-body closes the client connection instead.
+//
+// Grants: --allow-net-listen=127.0.0.1:18185 --allow-net-connect=127.0.0.1:18181
+//         --allow-net-connect=127.0.0.1:18182 --allow-net-connect=127.0.0.1:18184
+import namespace http as client from std.http;
+import module policy from "./policy.atto";
+
+define actor PingoraWorker as
+  susp receive(ActorMail<String> mail): void {
+    val request = http.claim(mail.value);
+    val int refused = policy.request_filter(request.method, request.target);
+    if refused != 0 do
+      await request.respond(refused, "text/plain", "request refused");
+      return;
+    fi
+
+    // Only a request without a body is safe to repeat.
+    val bool repeatable = (request.method eq "GET" || request.method eq "HEAD") &&
+      request.header("Content-Length") eq "" && request.header("Transfer-Encoding") eq "";
+    let int attempt = 0;
+    loop {
+      val opened = trap! await client.forward(borrow! request, request.method, policy.upstream_peer(request.target, attempt) + request.target,
+        Array.of(Tuple.of("X-Forwarded-Host", request.header("Host")), Tuple.of("Via", "1.1 atto-pingora")), 16777216);
+      if opened.is_err() do
+        if repeatable && attempt == 0 do
+          set attempt <- 1;
+          continue;
+        fi
+        if request.can_respond do await request.respond(502, "text/plain", "no peer available"); fi
+        return;
+      fi
+      val response = (take! opened).unwrap();
+
+      // Response filter: a name set here replaces the origin's header.
+      request.set_header("Server", "atto-pingora");
+      request.set_header("X-Proxy-Version", "1");
+      val sent = trap! await request.relay_response(take! response, 1073741824);
+      if sent.is_err() && request.can_respond do
+        await request.respond(502, "text/plain", "peer failed");
+      fi
+      return;
+    }
+    return;
+  }
+end
+
+pub susp fnc main(): void {
+  val a = client.configure_pool("http://127.0.0.1:18181", 64, 1024, 30000, 600000, 30000);
+  val b = client.configure_pool("http://127.0.0.1:18182", 64, 1024, 30000, 600000, 30000);
+  val c = client.configure_pool("http://127.0.0.1:18184", 8, 64, 30000, 600000, 30000);
+  if a.is_err() || b.is_err() || c.is_err() do
+    stdio.log("invalid origin pool configuration");
+    return;
+  fi
+  val server = http.listen("127.0.0.1", 18185, 1024, 16777216, 30000);
+  val handler = http.handler("PingoraWorker").pooled(128);
+  stdio.println(server.port);
+  loop {
+    val request = await server.accept();
+    handler.dispatch(take! request);
+  }
+}

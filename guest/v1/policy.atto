@@ -1,0 +1,18 @@
+// The request filter and the peer choice. They live in their own module because
+// an actor may only use functions that come from an import.
+define pub module policy as
+  // 0 lets the request continue. Anything else is the status to answer with.
+  pub fnc request_filter(String method, String target): int {
+    if target.starts_with("/private/") do return 403; fi
+    if method eq "GET" || method eq "HEAD" || method eq "POST" || method eq "PUT" ||
+       method eq "PATCH" || method eq "DELETE" do return 0; fi
+    return 405;
+  }
+
+  // Attempt 0 is the first choice. Attempt 1 is the other peer.
+  pub fnc upstream_peer(String target, int attempt): String {
+    if target.starts_with("/failover/") && attempt == 0 do return "http://127.0.0.1:18184"; fi
+    if target.starts_with("/b/") == (attempt == 0) do return "http://127.0.0.1:18182"; fi
+    return "http://127.0.0.1:18181";
+  }
+end

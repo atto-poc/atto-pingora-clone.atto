@@ -16,7 +16,7 @@ The results below are from the earlier run on the compiler branches.
 On Linux x64 all 20 wire checks of [proxy-lab](https://github.com/atto-lang/atto-platform-conformance/tree/main/tools/proxy-lab)
 pass on LLVM, Cranelift, .NET, Java and Graal ([run](https://github.com/the1mills/atto-ci-mirror-test/actions/runs/53211102768)).
 Replacing the worker under load was tested with the
-[reverse proxy](https://github.com/atto-poc/atto-reverse-proxy-demo.atto/blob/feat/native-data-plane-20270101/docs/DATA_PLANE.md),
+[reverse proxy](https://github.com/atto-poc/atto-reverse-proxy-demo.atto/blob/main/docs/DATA_PLANE.md),
 not with this program.
 
 Commits of this run: Cranelift `5aac6142`, .NET `daa83d87`, Java `3c5bcb45`, Graal `89a57de1`, and LLVM `76561f7e`, which

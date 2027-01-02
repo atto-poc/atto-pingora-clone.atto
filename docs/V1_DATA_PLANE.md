@@ -5,11 +5,15 @@ runs today.
 
 ## Status
 
-**Works on all five backends, but not yet with a compiler from `main`.** It needs the host operations in
-[atto-spec `language/hosted-http-proxy-v1.md`](https://github.com/atto-lang/atto-spec/blob/docs/hosted-http-proxy-20270101/language/hosted-http-proxy-v1.md),
-which are on the `feat/proxy-data-path-20270101` branches of the five compilers.
+**Works on all five backends with a compiler from `main`.** It uses the host operations in
+[atto-spec `language/hosted-http-proxy-v1.md`](https://github.com/atto-lang/atto-spec/blob/main/language/hosted-http-proxy-v1.md),
+which reached `main` of the five compilers on 2027-01-02. Checked on Linux x64 with LLVM `5354cb64`, Cranelift `0cef332c`
+([run](https://github.com/the1mills/atto-ci-mirror-test/actions/runs/53258972310)), Java `042fa3fa`, Graal `db0e129a` ([run](https://github.com/the1mills/atto-ci-mirror-test/actions/runs/53259335849)) and .NET `67d710eb`
+([run](https://github.com/the1mills/atto-ci-mirror-test/actions/runs/53259335834)): all 20 wire checks pass on each.
 
-On Linux x64 all 20 wire checks of [proxy-lab](https://github.com/atto-lang/atto-platform-conformance/tree/feat/proxy-lab-20270101/tools/proxy-lab)
+The results below are from the earlier run on the compiler branches.
+
+On Linux x64 all 20 wire checks of [proxy-lab](https://github.com/atto-lang/atto-platform-conformance/tree/main/tools/proxy-lab)
 pass on LLVM, Cranelift, .NET, Java and Graal ([run](https://github.com/the1mills/atto-ci-mirror-test/actions/runs/53211102768)).
 Replacing the worker under load was tested with the
 [reverse proxy](https://github.com/atto-poc/atto-reverse-proxy-demo.atto/blob/feat/native-data-plane-20270101/docs/DATA_PLANE.md),
